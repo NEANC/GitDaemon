@@ -154,7 +154,7 @@ RECOVERY
 }
 # 清理前先保存输入关联的容器状态、日志与规则计数；删除统一走资源账本交叉验证。
 guard_cleanup() {
-    local primary=$? clean=0 item ids kind residual isolated=1 bound=1 runner_pid='' wait_count=0
+    local primary=$? clean=0 item ids kind residual isolated=1 bound=1 runner_pid='' wait_count=0 residual_count=0
     trap '' TERM INT
     trap - EXIT
     set +e
@@ -201,12 +201,14 @@ guard_cleanup() {
                 isolated=0
             fi
         fi
-        residual=$(docker ps -aq --filter "label=gitdaemon.run=$RUN") || { clean=2; isolated=0; }
+        residual=$(docker ps -aq --filter "label=gitdaemon.run=$RUN") || { clean=2; isolated=0; residual_count=$((residual_count + 1)); }
         printf '%s\n' "$residual" > "$E/residual-containers.txt"
+        if [[ -n $residual ]]; then residual_count=$((residual_count + $(printf '%s\n' "$residual" | wc -l))); fi
         [[ -z $residual ]] || { clean=2; isolated=0; }
         for kind in network volume; do
-            residual=$(docker "$kind" ls -q --filter "label=gitdaemon.run=$RUN") || { clean=2; isolated=0; }
+            residual=$(docker "$kind" ls -q --filter "label=gitdaemon.run=$RUN") || { clean=2; isolated=0; residual_count=$((residual_count + 1)); }
             printf '%s\n' "$residual" > "$E/residual-${kind}s.txt"
+            if [[ -n $residual ]]; then residual_count=$((residual_count + $(printf '%s\n' "$residual" | wc -l))); fi
             [[ -z $residual ]] || { clean=2; isolated=0; }
         done
     fi
@@ -221,6 +223,10 @@ guard_cleanup() {
         guard_write_recovery || clean=2
     fi
     iptables-save -c > "$E/rules-after-cleanup.txt" || clean=2
+    if ! printf 'primary_exit\t%s\ncleanup_exit\t%s\nresidual_count\t%s\n' "$primary" "$clean" "$residual_count" > "$E/guard-final.tsv.tmp" ||
+        ! mv -- "$E/guard-final.tsv.tmp" "$E/guard-final.tsv"; then
+        clean=2
+    fi
     printf 'PRIMARY_EXIT=%s\nCLEANUP_EXIT=%s\n' "$primary" "$clean" >> "$E/exit-status.txt"
     exit "$(guard_result "$primary" "$clean")"
 }
