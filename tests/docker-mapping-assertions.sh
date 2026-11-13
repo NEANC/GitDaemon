@@ -259,15 +259,13 @@ mapping_assert_connect_all_legal() {
 }
 
 mapping_assert_reject_connect() {
-    local before=${1:-} after=${2:-} expected=${3:-} baseline lines
+    local before=${1:-} after=${2:-} expected=${3:-} baseline
     [[ $expected =~ ^[1-9][0-9]*$ ]] || return 1
     [[ -f $before && ! -L $before && -f $after && ! -L $after ]] || return 1
     baseline=$(wc -c < "$before") || return 1
     (( $(wc -c < "$after") > baseline )) || return 1
     head -c "$baseline" "$after" | cmp -s - "$before" || return 1
-    lines=$(tail -c "+$((baseline + 1))" "$after") || return 1
-    [[ -n $lines ]] || return 1
-    printf '%s\n' "$lines" | awk -F '\t' -v auth="authority=$MAPPING_PROXY_AUTHORITY" -v expected="$expected" '
+    tail -c "+$((baseline + 1))" "$after" | awk -F '\t' -v auth="authority=$MAPPING_PROXY_AUTHORITY" -v expected="$expected" '
         NF == 3 && $1 == auth && $2 == "mode=reject" && $3 == "dial_target=-" { count++; next }
         { invalid=1; exit 1 }
         END { if (invalid || count != expected) exit 1 }
