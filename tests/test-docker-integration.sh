@@ -1485,6 +1485,7 @@ check_proxy_sync() { check_gated PROXY_READY "$@"; }
 
 # full 汇总槽位状态：按断言真实执行结果记录；未执行的槽位保持缺席，汇总判定据此拒绝。
 declare -A IT_SLOT_DONE=() IT_SLOT_FAIL=() IT_NEGATIVE_SEEN=()
+IT_NEGATIVE_MATRIX_CREATED=0
 
 integration_slot_pass() { IT_SLOT_DONE[$1]=$(( ${IT_SLOT_DONE[$1]:-0} + 1 )); }
 
@@ -1507,6 +1508,37 @@ integration_negative_slot() {
         isolation) printf 'isolation_negatives\n' ;;
         *) return 1 ;;
     esac
+}
+
+integration_negative_matrix_append() {
+    local case_id=$1 dir=$2 file=$IT_EVIDENCE_DIR/control/mapping-negative-matrix.tsv
+    local input manifest
+    [[ -z ${IT_MAPPING_SCENARIO:-} && -z ${IT_MAPPING_ORDER:-} ]] || return 0
+    if [[ ${IT_NEGATIVE_MATRIX_CREATED:-0} == 1 ]]; then
+        [[ -f $file && ! -L $file ]] || return 80
+    else
+        [[ ! -e $file && ! -L $file ]] || return 80
+    fi
+    [[ ${IT_CONTROL_DIR:-} == "$IT_EVIDENCE_DIR/control" && -n ${MAPPING_MANIFEST:-} ]] || return 80
+    mapping_assert_identity_load "$dir" || return 80
+    input=$(mapping_scenario_frozen_input_hash "$IT_EVIDENCE_DIR") || return 80
+    manifest=$(mapping_scenario_hash_of "$MAPPING_MANIFEST") || return 80
+    [[ $MPA_RUN_ID == "$IT_RUN_ID" && $MPA_INPUT_SHA256 == "$input" && $MPA_MANIFEST_SHA256 == "$manifest" ]] || return 80
+    local expected_case=$case_id expected_kind=fallback expected_scenario
+    if [[ $case_id == */fallback || $case_id == */direct ]]; then
+        expected_case=${case_id%/*}
+        expected_kind=${case_id##*/}
+    elif [[ $case_id == isolation/* ]]; then
+        expected_case=isolation
+    fi
+    expected_scenario="mapping-$expected_kind-${expected_case//_/-}"
+    expected_scenario=${expected_scenario//\//-}
+    if [[ $expected_case == invalid-map/* ]]; then expected_scenario="mapping-$expected_kind-inv-${expected_case#invalid-map/}"; fi
+    [[ -n $MPA_GENERATION && $MPA_SCENARIO == "$expected_scenario" ]] || return 80
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t0\tPASS\n' \
+        "$case_id" "$MPA_RUN_ID" "$MPA_SCENARIO" "$MPA_GENERATION" "$manifest" "$input" "$dir" >> "$file" || return 80
+    IT_NEGATIVE_MATRIX_CREATED=1
+    return 0
 }
 
 # 独立映射场景断言：直接运行本场景生命周期并按退出码归类到断言/夹具计数。
@@ -1546,6 +1578,7 @@ check_mapping_negative() {
         rc=80
     fi
     [[ -z ${IT_NEGATIVE_SEEN[$case_id]:-} ]] || rc=80
+    if (( rc == 0 )); then integration_negative_matrix_append "$case_id" "$dir" || rc=$?; fi
     IT_NEGATIVE_SEEN[$case_id]=1
     integration_slot_record "$slot" "$rc"
     case "$rc" in

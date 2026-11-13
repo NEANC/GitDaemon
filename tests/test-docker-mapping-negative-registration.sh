@@ -7,8 +7,23 @@ source "$HERE/docker-mapping-assertions.sh"
 trap 'rm -rf "$TEST_ROOT"' EXIT
 IT_EVIDENCE_DIR=$TEST_ROOT/evidence
 mkdir -p "$IT_EVIDENCE_DIR/control"
+IT_CONTROL_DIR=$IT_EVIDENCE_DIR/control
+MAPPING_MANIFEST=$TEST_ROOT/manifest
+printf 'manifest\n' > "$MAPPING_MANIFEST"
+printf 'input\n' > "$IT_EVIDENCE_DIR/input"
+mapping_scenario_frozen_input_hash() { mapping_scenario_hash_of "$1/input"; }
 check_mapping_sync() { return 0; }
-mapping_negative_run() { printf '%s %s\n' "$1" "$2" >> "$TEST_ROOT/cases"; }
+mapping_negative_run() {
+    local case_name=$1 kind=$2 dir=$3 scenario="mapping-$kind-${1//_/-}"
+    scenario=${scenario//\//-}
+    if [[ $case_name == invalid-map/* ]]; then scenario="mapping-$kind-inv-${case_name#invalid-map/}"; fi
+    mkdir -p "$dir"
+    printf 'run_id\t%s\nscenario\t%s\ngeneration\tg-%s\nnetwork_id\tnet\nimage_id\timage\nprofile_sha256\tprofile\ninput_sha256\t%s\nmanifest_sha256\t%s\nunique_commit\tcommit\n' \
+        "$IT_RUN_ID" "$scenario" "${dir##*/}" \
+        "$(mapping_scenario_frozen_input_hash "$IT_EVIDENCE_DIR")" \
+        "$(mapping_scenario_hash_of "$MAPPING_MANIFEST")" > "$dir/identity.tsv"
+    printf '%s %s\n' "$case_name" "$kind" >> "$TEST_ROOT/cases"
+}
 integration_register_mapping_group
 [[ $(wc -l < "$TEST_ROOT/cases") == 21 ]]
 for kind in fallback direct; do
