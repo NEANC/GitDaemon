@@ -259,17 +259,18 @@ mapping_assert_connect_all_legal() {
 }
 
 mapping_assert_reject_connect() {
-    local before=${1:-} after=${2:-} baseline lines
+    local before=${1:-} after=${2:-} expected=${3:-} baseline lines
+    [[ $expected =~ ^[1-9][0-9]*$ ]] || return 1
     [[ -f $before && ! -L $before && -f $after && ! -L $after ]] || return 1
     baseline=$(wc -c < "$before") || return 1
     (( $(wc -c < "$after") > baseline )) || return 1
     head -c "$baseline" "$after" | cmp -s - "$before" || return 1
     lines=$(tail -c "+$((baseline + 1))" "$after") || return 1
     [[ -n $lines ]] || return 1
-    printf '%s\n' "$lines" | awk -F '\t' -v auth="authority=$MAPPING_PROXY_AUTHORITY" '
-        NF == 3 && $1 == auth && $2 == "mode=reject" && $3 == "dial_target=-" { found=1; next }
-        { exit 1 }
-        END { if (!found) exit 1 }
+    printf '%s\n' "$lines" | awk -F '\t' -v auth="authority=$MAPPING_PROXY_AUTHORITY" -v expected="$expected" '
+        NF == 3 && $1 == auth && $2 == "mode=reject" && $3 == "dial_target=-" { count++; next }
+        { invalid=1; exit 1 }
+        END { if (invalid || count != expected) exit 1 }
     '
 }
 
@@ -1269,7 +1270,7 @@ mapping_negative_rejected() {
                 rejects_before=$(awk -F '\t' '$1 == "reject" {print $2}' "$dir/proxy.before")
                 rejects_after=$(awk -F '\t' '$1 == "reject" {print $2}' "$dir/proxy.after")
                 (( rejects_after > rejects_before )) || return 1
-                mapping_assert_reject_connect "$dir/connect.before" "$dir/connect.log" || return 1
+                mapping_assert_reject_connect "$dir/connect.before" "$dir/connect.log" "$((rejects_after - rejects_before))" || return 1
             else
                 (( after == before )) || return 1
             fi

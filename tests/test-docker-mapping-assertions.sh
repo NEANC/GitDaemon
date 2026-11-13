@@ -668,6 +668,37 @@ negative_unreachable_map_system() {
     sa_negative_case unreachable-map-system direct judge
 }
 
+reject_connect_requires_exact_delta() {
+    local case_name sample dir rc failed=0
+    for case_name in dns-false-green unreachable-map-system; do
+        for sample in valid mixed wrong-authority count-mismatch; do
+            dir=$(mktemp -d)
+            sa_lifecycle_case fallback
+            sa_negative_overrides "$case_name"
+            case "$sample" in
+                mixed) D_CONNECT+=$'authority=github.com:443\tmode=accept\tdial_target=140.82.112.11:443\n' ;;
+                wrong-authority) D_CONNECT+=$'authority=other.example:443\tmode=reject\tdial_target=-\n' ;;
+                count-mismatch) D_REJECT_AFTER=2 ;;
+            esac
+            rc=0
+            mapping_negative_run "$case_name" fallback "$dir" || rc=$?
+            if [[ ( $sample == valid && $rc != 0 ) || ( $sample != valid && $rc != 1 ) ]]; then
+                printf 'reject connect %s/%s rc=%s\n' "$case_name" "$sample" "$rc"
+                failed=1
+            fi
+            rm -rf "$dir"
+        done
+        dir=$(mktemp -d)
+        sa_lifecycle_case direct
+        sa_negative_overrides "$case_name"
+        rc=0
+        mapping_negative_run "$case_name" direct "$dir" || rc=$?
+        if [[ $rc != 0 ]]; then printf 'direct zero reject %s rc=%s\n' "$case_name" "$rc"; failed=1; fi
+        rm -rf "$dir"
+    done
+    return "$failed"
+}
+
 negative_isolation() {
     sa_negative_case isolation fallback policy || return 1
     sa_negative_case isolation direct policy
@@ -1191,6 +1222,7 @@ negative_missing_map
 negative_invalid_map
 negative_dns_false_green
 negative_unreachable_map_system
+reject_connect_requires_exact_delta
 negative_isolation
 fixture_failure_is_80
 full_summary_slots_supported'
