@@ -266,7 +266,7 @@ guard_runner_command() {
         c2) filter=(IT_FILTER=c2) ;;
         full|mapping-fallback|mapping-direct|mapping-probe|mapping-sequence)
             [[ -n $manifest && -n $attestation && -n $profile ]] || return 2
-            extra=(IT_MAPPING=1 IT_MAPPING_PROFILE="$profile" IT_CONTROL_DIR="$evidence/control" RESOURCE_LEDGER_DIR="$evidence/control/resources")
+            extra=(IT_MAPPING=1 IT_MAPPING_PROFILE="$profile" IT_CONTROL_DIR="$evidence/control" MAPPING_INPUT_ROOT="$evidence" RESOURCE_LEDGER_DIR="$evidence/control/resources")
             net="gm-$run-net"
             script='set -e'
             if [[ $mode == mapping-sequence ]]; then
