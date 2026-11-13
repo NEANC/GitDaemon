@@ -1069,6 +1069,15 @@ mapping_scenario_hash_of() {
     printf '%s\n' "$digest"
 }
 
+mapping_negative_identity_scenario() {
+    local kind=$1 scenario=$2 case_name=$3
+    case "$case_name" in
+        wrong_proxy_ca|wrong_proxy_san|wrong_upstream_ca|wrong_upstream_san|isolation)
+            mapping_assert_scenario "$kind" ;;
+        *) printf '%s\n' "$scenario" ;;
+    esac
+}
+
 # 场景证据取证：准备 → 校准 → 取基线 → 独有提交 → 同步 → 汇总证据。
 mapping_scenario_evidence() {
     local kind=${1:-} scenario=${2:-} generation=${3:-} dir=${4:-}
@@ -1095,12 +1104,7 @@ mapping_scenario_evidence() {
     up_before=$(mapping_scenario_upstream_count "$kind" "$scenario" "$dir") || return "$MAPPING_ASSERT_FIXTURE"
     mapping_assert_uint "$up_before" > "$dir/upstream.before" || return "$MAPPING_ASSERT_FIXTURE"
     mapping_scenario_upstream_commit "$kind" "$scenario" "$dir" >/dev/null || return "$MAPPING_ASSERT_FIXTURE"
-    # identity 绑定 kind 的基础场景，使负例变体仍以同一场景判定，拒绝只能来自注入缺陷本身。
-    if [[ ${MAPPING_ASSERT_CASE:-} == missing-map || ${MAPPING_ASSERT_CASE:-} == invalid-map/* || ${MAPPING_ASSERT_CASE:-} == dns-false-green || ${MAPPING_ASSERT_CASE:-} == unreachable-map-system ]]; then
-        mapping_scenario_identity_write "$kind" "$scenario" "$generation" "$dir" || return 80
-    else
-        mapping_scenario_identity_write "$kind" "$base_scenario" "$generation" "$dir" || return "$MAPPING_ASSERT_FIXTURE"
-    fi
+    mapping_scenario_identity_write "$kind" "$(mapping_negative_identity_scenario "$kind" "$scenario" "${MAPPING_ASSERT_CASE:-}")" "$generation" "$dir" || return "$MAPPING_ASSERT_FIXTURE"
     mapping_scenario_upstream_refs "$kind" "$scenario" "$dir" > "$dir/refs.expected" || return "$MAPPING_ASSERT_FIXTURE"
     mapping_scenario_upstream_head "$kind" "$scenario" "$dir" > "$dir/head.expected" || return "$MAPPING_ASSERT_FIXTURE"
     if [[ ${MAPPING_ASSERT_CASE:-} == wrong_upstream_san ]]; then

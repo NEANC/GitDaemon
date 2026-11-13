@@ -1534,6 +1534,11 @@ integration_negative_matrix_append() {
     expected_scenario="mapping-$expected_kind-${expected_case//_/-}"
     expected_scenario=${expected_scenario//\//-}
     if [[ $expected_case == invalid-map/* ]]; then expected_scenario="mapping-$expected_kind-inv-${expected_case#invalid-map/}"; fi
+    if [[ $expected_case == wrong_proxy_ca || $expected_case == wrong_proxy_san ||
+          $expected_case == wrong_upstream_ca || $expected_case == wrong_upstream_san ||
+          $expected_case == isolation ]]; then
+        expected_scenario=$(mapping_assert_scenario "$expected_kind") || return 80
+    fi
     [[ -n $MPA_GENERATION && $MPA_SCENARIO == "$expected_scenario" ]] || return 80
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t0\tPASS\n' \
         "$case_id" "$MPA_RUN_ID" "$MPA_SCENARIO" "$MPA_GENERATION" "$manifest" "$input" "$dir" >> "$file" || return 80

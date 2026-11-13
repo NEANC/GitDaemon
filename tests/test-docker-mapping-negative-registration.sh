@@ -9,19 +9,23 @@ IT_EVIDENCE_DIR=$TEST_ROOT/evidence
 mkdir -p "$IT_EVIDENCE_DIR/control"
 IT_CONTROL_DIR=$IT_EVIDENCE_DIR/control
 MAPPING_MANIFEST=$TEST_ROOT/manifest
+MAPPING_INPUT_ROOT=$IT_EVIDENCE_DIR
+MAPPING_PROFILE=$TEST_ROOT/profile.tsv
+MAPPING_PRODUCT_IMAGE=product
 printf 'manifest\n' > "$MAPPING_MANIFEST"
 printf 'input\n' > "$IT_EVIDENCE_DIR/input"
+printf 'schema_version\t1\nrun_id\t%s\ncidr\t140.82.112.0/24\ngateway\t140.82.112.1\nP\t140.82.112.10\nU\t140.82.112.11\nX\t140.82.112.12\nD\t140.82.112.13\nN\t140.82.112.14\nnetwork_name\tgm-%s-m-net\nbridge\tm%s\n' "$IT_RUN_ID" "$IT_RUN_ID" "$IT_RUN_ID" > "$MAPPING_PROFILE"
 mapping_scenario_frozen_input_hash() { mapping_scenario_hash_of "$1/input"; }
+mapping_network_id_load() { printf 'net\n'; }
 check_mapping_sync() { return 0; }
 mapping_negative_run() {
     local case_name=$1 kind=$2 dir=$3 scenario="mapping-$kind-${1//_/-}"
     scenario=${scenario//\//-}
     if [[ $case_name == invalid-map/* ]]; then scenario="mapping-$kind-inv-${case_name#invalid-map/}"; fi
-    mkdir -p "$dir"
-    printf 'run_id\t%s\nscenario\t%s\ngeneration\tg-%s\nnetwork_id\tnet\nimage_id\timage\nprofile_sha256\tprofile\ninput_sha256\t%s\nmanifest_sha256\t%s\nunique_commit\tcommit\n' \
-        "$IT_RUN_ID" "$scenario" "${dir##*/}" \
-        "$(mapping_scenario_frozen_input_hash "$IT_EVIDENCE_DIR")" \
-        "$(mapping_scenario_hash_of "$MAPPING_MANIFEST")" > "$dir/identity.tsv"
+    mkdir -p "$dir/control"
+    printf 'commit\n' > "$dir/control/unique-commit"
+    local MAPPING_INPUT_ROOT=$IT_EVIDENCE_DIR
+    mapping_scenario_identity_write "$kind" "$(mapping_negative_identity_scenario "$kind" "$scenario" "$case_name")" "g-${dir##*/mapping-neg-}" "$dir" || return 80
     printf '%s %s\n' "$case_name" "$kind" >> "$TEST_ROOT/cases"
 }
 integration_register_mapping_group
