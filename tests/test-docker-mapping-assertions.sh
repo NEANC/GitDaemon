@@ -731,6 +731,7 @@ dns_four_direct_connect_files() (
     for case_name in dns-false-green unreachable-map-system; do
         for file in connect.before connect.log; do
             for damage in missing symlink unreadable; do
+                [[ $damage != unreadable || $EUID != 0 ]] || continue
                 dir=$(mktemp -d)
                 sa_lifecycle_case direct
                 eval "${DNS_CONNECT_READER/mapping_scenario_connect_evidence/mapping_dns_connect_reader}"
