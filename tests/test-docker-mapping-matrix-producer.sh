@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 HERE=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-export IT_SOURCE_ONLY=1 IT_RUN_ID=producer-test IT_NETWORK=gm-producer-test-net
+export IT_SOURCE_ONLY=1 IT_RUN_ID=producer-test IT_NETWORK=gm-producer-test-net IT_RUN_INPUT_CREATED=1
 source "$HERE/test-docker-integration.sh"
 source "$HERE/docker-mapping-assertions.sh"
 trap 'rm -rf "$TEST_ROOT"' EXIT
@@ -55,6 +55,11 @@ mapping_negative_run() {
         wrong_input) sed -i 's/^input_sha256\t.*/input_sha256\tforeign/' "$3/identity.tsv" ;;
     esac
 }
+
+printf 'run_id\t%s\nmanifest_sha256\t%s\ninput_sha256\t%s\n' "$IT_RUN_ID" "$(mapping_scenario_hash_of "$GUARD_RUNNER_MANIFEST")" "$(mapping_scenario_frozen_input_hash "$MAPPING_INPUT_ROOT")" > "$RUN_INPUT"
+check_mapping_negative inherited-input missing-map/fallback fallback > "$TEST_ROOT/output"
+[[ ! -e $MATRIX && ${IT_SLOT_FAIL[dns_negatives]:-0} == 1 ]] || { printf 'inherited state accepted pre-existing input\n' >&2; exit 1; }
+rm "$RUN_INPUT"
 
 reset_case() {
     rm -f "$MATRIX" "$RUN_INPUT"

@@ -1486,6 +1486,7 @@ check_proxy_sync() { check_gated PROXY_READY "$@"; }
 # full 汇总槽位状态：按断言真实执行结果记录；未执行的槽位保持缺席，汇总判定据此拒绝。
 declare -A IT_SLOT_DONE=() IT_SLOT_FAIL=() IT_NEGATIVE_SEEN=()
 IT_NEGATIVE_MATRIX_CREATED=0
+IT_RUN_INPUT_CREATED=0
 
 integration_slot_pass() { IT_SLOT_DONE[$1]=$(( ${IT_SLOT_DONE[$1]:-0} + 1 )); }
 
