@@ -184,6 +184,7 @@ guard_cleanup() {
         printf 'ENVIRONMENT_DRIFT=1\nRUN=%s\n' "$RUN" >> "$E/recovery.txt"
         clean=2
         isolated=0
+        query_unknown=1
     else
         ids=$(docker ps -aq --filter "label=gitdaemon.run=$RUN") || { clean=2; isolated=0; }
         for item in $ids; do

@@ -17,6 +17,8 @@ docker() {
 iptables-save() { return 0; }
 resource_cleanup() { return 0; }
 guard_remove_rules() { return 0; }
+guard_write_recovery() { return 0; }
+validation_environment_verify() { return 77; }
 
 check_cleanup() {
     local name=$1 primary=$2 expected_exit=$3 expected_clean=$4 expected_residual=$5 rc=0
@@ -34,6 +36,18 @@ check_cleanup business_failure 17 17 0 0
 RESIDUAL=1 check_cleanup residual 0 2 2 3
 QUERY_ERROR=1 check_cleanup query_failure 0 2 2 unknown
 QUERY_ERROR=network RESIDUAL=1 check_cleanup partial_query_failure 0 2 2 unknown
+# 绑定环境漂移时不得向未知 Docker 端点枚举资源，残留状态必须为未知。
+bound_environment_drift_is_unknown() {
+    local rc=0
+    E=$ROOT/bound_drift RUN=guard RUNNER=gmtest CHILD='' GUARD_BOUND=1
+    GUARD_MANIFEST=manifest GUARD_ATTESTATION=attestation
+    mkdir -p "$E/control"
+    ( docker() { return 99; }; trap guard_cleanup EXIT; exit 0 ) || rc=$?
+    [[ $rc == 2 ]] || return 1
+    [[ $(cat "$E/guard-final.tsv") == $(printf 'primary_exit\t0\ncleanup_exit\t2\nresidual_count\tunknown') ]] || return 1
+    grep -qx 'ENVIRONMENT_DRIFT=1' "$E/recovery.txt"
+}
+bound_environment_drift_is_unknown
 E=$ROOT/integration_failure RUN=guard RUNNER=gmtest CHILD='' GUARD_BOUND=0
 mkdir -p "$E/control"
 printf 'INTEGRATION_CLEANUP_EXIT=2\n' > "$E/control/integration-status.txt"

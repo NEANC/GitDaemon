@@ -362,7 +362,7 @@ unknown_guard_residual_cannot_finalize() {
     dir=$(mktemp -d); guard=$dir/guard.tsv; carrier=$dir/carrier.tsv
     business_write "$dir"
     matrix_write "$dir/mapping-negative-matrix.tsv"
-    printf 'primary_exit\t0\ncleanup_exit\t2\nresidual_count\tunknown\n' > "$guard"
+    printf 'primary_exit\t0\ncleanup_exit\t0\nresidual_count\tunknown\n' > "$guard"
     printf 'carrier_cleanup_exit\t0\ncarrier_residual_count\t0\nhost_unchanged\tPASS\n' > "$carrier"
     mapping_finalize "$dir" "$guard" "$carrier" || rc=$?
     [[ $rc == 1 && ! -e $dir/mapping-full-summary.tsv ]]
