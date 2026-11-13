@@ -725,6 +725,39 @@ dns_four_connect_baseline() (
     done
 )
 
+dns_four_direct_connect_files() (
+    local case_name file damage dir rc failed=0
+    MAPPING_INPUT_ROOT=$WORK/run
+    for case_name in dns-false-green unreachable-map-system; do
+        for file in connect.before connect.log; do
+            for damage in missing symlink unreadable; do
+                dir=$(mktemp -d)
+                sa_lifecycle_case direct
+                eval "${DNS_CONNECT_READER/mapping_scenario_connect_evidence/mapping_dns_connect_reader}"
+                sa_negative_overrides "$case_name"
+                mapping_scenario_connect_evidence() {
+                    mapping_dns_connect_reader "$@" || return $?
+                    if [[ -f $3/sync.exit ]]; then
+                        case "$damage" in
+                            missing) rm -f "$3/$file" ;;
+                            symlink) rm -f "$3/$file"; : > "$3/connect.target"; ln -s connect.target "$3/$file" ;;
+                            unreadable) chmod 000 "$3/$file" ;;
+                        esac
+                    fi
+                }
+                D_DNS_CONNECT_BOUNDARY=1 D_DNS_CONNECT_DIR=$dir D_DNS_CONNECT_CASE=$case_name/direct D_DNS_CONNECT_KIND=direct
+                rc=0
+                mapping_negative_run "$case_name" direct "$dir" || rc=$?
+                printf 'direct CONNECT %s/%s/%s expected=80 actual=%s\n' "$case_name" "$file" "$damage" "$rc"
+                [[ $rc == 80 ]] || failed=1
+                chmod 600 "$dir/$file" 2>/dev/null || true
+                rm -rf "$dir"
+            done
+        done
+    done
+    return "$failed"
+)
+
 reject_connect_requires_exact_delta() {
     local case_name sample dir rc failed=0
     for case_name in dns-false-green unreachable-map-system; do
@@ -1280,6 +1313,7 @@ negative_invalid_map
 negative_dns_false_green
 negative_unreachable_map_system
 dns_four_connect_baseline
+dns_four_direct_connect_files
 reject_connect_requires_exact_delta
 negative_isolation
 fixture_failure_is_80

@@ -1271,6 +1271,7 @@ mapping_negative_rejected() {
                 mapping_assert_reject_connect "$dir/connect.before" "$dir/connect.log" "$((rejects_after - rejects_before))" || return 1
             else
                 (( after == before )) || return 1
+                [[ -f $dir/connect.before && ! -L $dir/connect.before && -r $dir/connect.before && -f $dir/connect.log && ! -L $dir/connect.log && -r $dir/connect.log ]] || return 80
                 cmp -s "$dir/connect.before" "$dir/connect.log" || return 1
             fi
             judge=0
@@ -1463,10 +1464,10 @@ mapping_negative_run() {
     else
         rc=$?
         [[ $rc == "$MAPPING_ASSERT_FIXTURE" ]] || rc="$MAPPING_ASSERT_FAIL"
-    if [[ $case_name == dns-false-green || $case_name == unreachable-map-system ]]; then
-        [[ ${MAPPING_ASSERT_JUDGE:-} == 1 ]] || rc="$MAPPING_ASSERT_FAIL"
-        printf '%s\n' "${MAPPING_ASSERT_JUDGE:-}" > "$dir/judge.exit" || rc="$MAPPING_ASSERT_FIXTURE"
     fi
+    if [[ $case_name == dns-false-green || $case_name == unreachable-map-system ]]; then
+        [[ ${MAPPING_ASSERT_JUDGE:-} == 1 || $rc == "$MAPPING_ASSERT_FIXTURE" ]] || rc="$MAPPING_ASSERT_FAIL"
+        printf '%s\n' "${MAPPING_ASSERT_JUDGE:-}" > "$dir/judge.exit" || rc="$MAPPING_ASSERT_FIXTURE"
     fi
     printf '%s\n' "${MAPPING_ASSERT_REJECT_LAYER:-none}" > "$dir/reject.layer" || rc="$MAPPING_ASSERT_FIXTURE"
     if [[ ${MAPPING_ASSERT_DNS_MODE:-none} == upstream ]]; then
