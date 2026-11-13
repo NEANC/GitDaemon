@@ -1082,7 +1082,7 @@ mapping_scenario_evidence() {
     MAPPING_PROXY_RUN_ID=$generation
     mapping_scenario_fixture_prepare "$kind" "$scenario" "$dir" || return "$MAPPING_ASSERT_FIXTURE"
     mapping_scenario_calibrate "$kind" "$scenario" "$dir" || return "$MAPPING_ASSERT_FIXTURE"
-    if [[ $kind == fallback && ( ${MAPPING_ASSERT_CASE:-} == dns-false-green || ${MAPPING_ASSERT_CASE:-} == unreachable-map-system ) ]]; then
+    if [[ ${MAPPING_ASSERT_CASE:-} == dns-false-green || ${MAPPING_ASSERT_CASE:-} == unreachable-map-system ]]; then
         mapping_scenario_connect_evidence "$kind" "$scenario" "$dir" > "$dir/connect.before" || return "$MAPPING_ASSERT_FIXTURE"
     fi
     if [[ ${MAPPING_ASSERT_DNS_MODE:-none} == upstream ]]; then

@@ -9,6 +9,7 @@ source "$HERE/docker-network-fixture.sh"
 source "$HERE/docker-mapping-fixture.sh"
 source "$HERE/docker-mapping-assertions.sh"
 source "$HERE/../scripts/git-mirror-sync.sh"
+DNS_CONNECT_READER=$(declare -f mapping_scenario_connect_evidence)
 
 [[ $(type -t mapping_proxy_san_case) == function ]] || {
     printf 'mapping assertions standalone entry lacks proxy SAN case\n' >&2
@@ -253,6 +254,18 @@ sa_doubles() {
     }
     mapping_dns_set() { return 0; }
     mapping_fixture_docker() {
+        if [[ ${D_DNS_CONNECT_BOUNDARY:-0} == 1 && $1 == exec && $2 == "$(mapping_proxy_container)" ]]; then
+            if [[ $3 == test && $4 == -e ]]; then return 0; fi
+            if [[ $3 == cat ]]; then
+                if [[ ! -f $D_DNS_CONNECT_DIR/sync.exit ]]; then
+                    [[ -f $D_DNS_CONNECT_DIR/proxy.before ]] || return 80
+                    printf '%s\n' "$D_DNS_CONNECT_CASE" >> "$D_DNS_CONNECT_DIR/baseline.calls"
+                    return 0
+                fi
+                [[ $D_DNS_CONNECT_KIND == fallback ]] && printf '%s' "$D_CONNECT"
+                return 0
+            fi
+        fi
         if [[ $1 == logs ]]; then printf '%s\n' "$MAPPING_PRODUCT_READY_MARK"; return 0; fi
         if [[ $1 == exec && $3 == curl ]]; then
             if [[ ${!#} == "http://$MAPPING_UPSTREAM_HOST/" ]]; then
@@ -667,6 +680,31 @@ negative_unreachable_map_system() {
     sa_negative_case unreachable-map-system fallback judge || return 1
     sa_negative_case unreachable-map-system direct judge
 }
+
+dns_four_connect_baseline() (
+    local case_name kind scenario dir
+    MAPPING_INPUT_ROOT=$WORK/run
+    for case_name in dns-false-green unreachable-map-system; do
+        for kind in fallback direct; do
+            dir=$(mktemp -d)
+            sa_lifecycle_case "$kind"
+            eval "$DNS_CONNECT_READER"
+            sa_negative_overrides "$case_name"
+            MAPPING_ASSERT_CASE=$case_name MAPPING_ASSERT_DNS_MODE=upstream
+            scenario="mapping-$kind-$case_name"
+            D_DNS_CONNECT_BOUNDARY=1 D_DNS_CONNECT_DIR=$dir D_DNS_CONNECT_CASE=$case_name/$kind D_DNS_CONNECT_KIND=$kind
+            mapping_scenario_evidence "$kind" "$scenario" "gen-$case_name-$kind" "$dir" || return 1
+            [[ -f $dir/connect.before && ! -s $dir/connect.before ]] || { printf 'missing empty baseline %s/%s\n' "$case_name" "$kind"; return 1; }
+            [[ $(awk -F '\t' '$1 == "scenario" {print $2}' "$dir/identity.tsv") == "$scenario" ]] || return 1
+            [[ $(awk -F '\t' '$1 == "generation" {print $2}' "$dir/identity.tsv") == "gen-$case_name-$kind" ]] || return 1
+            [[ $(awk -F '\t' '$1 == "unique_commit" {print $2}' "$dir/identity.tsv") == "$D_UNIQUE" ]] || return 1
+            [[ $(awk -F '\t' '$1 == "run_id" {print $2}' "$dir/identity.tsv") == "$MP_RUN_ID" ]] || return 1
+            [[ $(cat "$dir/baseline.calls") == "$case_name/$kind" ]] || return 1
+            if [[ $kind == direct ]]; then cmp -s "$dir/connect.before" "$dir/connect.log" || return 1; fi
+            rm -rf "$dir"
+        done
+    done
+)
 
 reject_connect_requires_exact_delta() {
     local case_name sample dir rc failed=0
@@ -1222,6 +1260,7 @@ negative_missing_map
 negative_invalid_map
 negative_dns_false_green
 negative_unreachable_map_system
+dns_four_connect_baseline
 reject_connect_requires_exact_delta
 negative_isolation
 fixture_failure_is_80
