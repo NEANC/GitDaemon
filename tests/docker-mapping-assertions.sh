@@ -1271,6 +1271,7 @@ mapping_negative_rejected() {
                 mapping_assert_reject_connect "$dir/connect.before" "$dir/connect.log" "$((rejects_after - rejects_before))" || return 1
             else
                 (( after == before )) || return 1
+                cmp -s "$dir/connect.before" "$dir/connect.log" || return 1
             fi
             judge=0
             mapping_assert_result "$kind" "$dir" || judge=$?

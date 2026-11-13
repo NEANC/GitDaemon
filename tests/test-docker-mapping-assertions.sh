@@ -218,6 +218,7 @@ sa_doubles() {
     mapping_scenario_connect_evidence() {
         if [[ ${MAPPING_ASSERT_CASE:-} == dns-false-green || ${MAPPING_ASSERT_CASE:-} == unreachable-map-system ]]; then
             [[ -f $3/sync.exit ]] || return 0
+            [[ $1 == direct ]] && return 0
         fi
         printf '%s' "${D_CONNECT:-}"
     }
@@ -263,6 +264,7 @@ sa_doubles() {
                     return 0
                 fi
                 [[ $D_DNS_CONNECT_KIND == fallback ]] && printf '%s' "$D_CONNECT"
+                [[ ${D_DNS_CONNECT_INJECT:-0} == 1 && $D_DNS_CONNECT_KIND == direct ]] && printf 'authority=github.com:443\tmode=reject\tdial_target=-\n'
                 return 0
             fi
         fi
@@ -682,7 +684,7 @@ negative_unreachable_map_system() {
 }
 
 dns_four_connect_baseline() (
-    local case_name kind scenario dir
+    local case_name kind scenario dir rc
     MAPPING_INPUT_ROOT=$WORK/run
     for case_name in dns-false-green unreachable-map-system; do
         for kind in fallback direct; do
@@ -690,19 +692,36 @@ dns_four_connect_baseline() (
             sa_lifecycle_case "$kind"
             eval "$DNS_CONNECT_READER"
             sa_negative_overrides "$case_name"
-            MAPPING_ASSERT_CASE=$case_name MAPPING_ASSERT_DNS_MODE=upstream
             scenario="mapping-$kind-$case_name"
             D_DNS_CONNECT_BOUNDARY=1 D_DNS_CONNECT_DIR=$dir D_DNS_CONNECT_CASE=$case_name/$kind D_DNS_CONNECT_KIND=$kind
-            mapping_scenario_evidence "$kind" "$scenario" "gen-$case_name-$kind" "$dir" || return 1
+            rc=0
+            mapping_negative_run "$case_name" "$kind" "$dir" || rc=$?
+            [[ $rc == 0 ]] || { printf 'dns run %s/%s rc=%s\n' "$case_name" "$kind" "$rc"; return 1; }
             [[ -f $dir/connect.before && ! -s $dir/connect.before ]] || { printf 'missing empty baseline %s/%s\n' "$case_name" "$kind"; return 1; }
             [[ $(awk -F '\t' '$1 == "scenario" {print $2}' "$dir/identity.tsv") == "$scenario" ]] || return 1
-            [[ $(awk -F '\t' '$1 == "generation" {print $2}' "$dir/identity.tsv") == "gen-$case_name-$kind" ]] || return 1
+            [[ $(awk -F '\t' '$1 == "generation" {print $2}' "$dir/identity.tsv") == "$MAPPING_ASSERT_GENERATION" ]] || return 1
             [[ $(awk -F '\t' '$1 == "unique_commit" {print $2}' "$dir/identity.tsv") == "$D_UNIQUE" ]] || return 1
             [[ $(awk -F '\t' '$1 == "run_id" {print $2}' "$dir/identity.tsv") == "$MP_RUN_ID" ]] || return 1
             [[ $(cat "$dir/baseline.calls") == "$case_name/$kind" ]] || return 1
+            [[ $(cat "$dir/control/unique-commit") == "$D_UNIQUE" && $(cat "$dir/judge.exit") == 1 && $(cat "$dir/reject.layer") == dns ]] || return 1
+            [[ $(cat "$dir/dig-github.com-A.exit") == 0 ]] || return 1
+            if [[ $case_name == dns-false-green ]]; then [[ ! -s $dir/control/snapshot.content ]] || return 1; else [[ $(cat "$dir/control/snapshot.content") == "$MP_N github.com" ]] || return 1; fi
             if [[ $kind == direct ]]; then cmp -s "$dir/connect.before" "$dir/connect.log" || return 1; fi
             rm -rf "$dir"
         done
+    done
+    for case_name in dns-false-green unreachable-map-system; do
+        dir=$(mktemp -d)
+        sa_lifecycle_case direct
+        eval "$DNS_CONNECT_READER"
+        sa_negative_overrides "$case_name"
+        D_DNS_CONNECT_BOUNDARY=1 D_DNS_CONNECT_DIR=$dir D_DNS_CONNECT_CASE=$case_name/direct D_DNS_CONNECT_KIND=direct D_DNS_CONNECT_INJECT=1
+        rc=0
+        mapping_negative_run "$case_name" direct "$dir" || rc=$?
+        [[ $rc == 1 ]] || { printf 'direct new CONNECT %s rc=%s\n' "$case_name" "$rc"; return 1; }
+        cmp -s "$dir/proxy.before" "$dir/proxy.after" || return 1
+        [[ -f $dir/connect.before && -s $dir/connect.log ]] || return 1
+        rm -rf "$dir"
     done
 )
 

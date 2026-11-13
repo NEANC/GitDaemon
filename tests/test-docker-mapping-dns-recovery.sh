@@ -173,6 +173,8 @@ missing_invalid_and_unreachable_keep_distinct_causes() {
     printf 'run_id\trun\nscenario\tmapping-direct-unreachable-map-system\ngeneration\tg1\nnetwork_id\tid\nimage_id\timage\nprofile_sha256\thash\ninput_sha256\thash\nmanifest_sha256\thash\nunique_commit\tabc\n' > "$dir/identity.tsv"
     printf 'abc\n' > "$dir/control/unique-commit"
     printf '%s github.com\n' "$MP_N" > "$dir/control/snapshot.content"
+    : > "$dir/connect.before"
+    : > "$dir/connect.log"
     rc=0
     mapping_negative_rejected unreachable-map-system direct "$dir" || rc=$?
     [[ $rc == 80 ]] || return 1
@@ -213,6 +215,7 @@ missing_invalid_and_unreachable_keep_distinct_causes() {
     printf '0\n' > "$dir/upstream.before"
     printf '0\n' > "$dir/upstream.after"
     : > "$dir/connect.log"
+    : > "$dir/connect.before"
     printf 'github.com\tA\tNXDOMAIN\ngithub.com\tAAAA\tNXDOMAIN\ngm-proxy\tA\t%s\n' "$MP_X" > "$dir/dns.txt"
     for case_name in missing-map invalid-map; do
         printf 'run_id\t%s\nscenario\tmapping-direct-%s\ngeneration\t%s\nnetwork_id\tid\nimage_id\timage\nprofile_sha256\thash\ninput_sha256\thash\nmanifest_sha256\thash\nunique_commit\tabc\n' "$MP_RUN_ID" "$case_name" "$MAPPING_ASSERT_GENERATION" > "$dir/identity.tsv"
@@ -338,6 +341,7 @@ dns_negative_four_cases_require_complete_evidence() {
             printf '0\n' > "$dir/dig-github.com-AAAA.exit"
             printf '0\n' > "$dir/upstream.before"
             printf '1\n' > "$dir/upstream.after"
+            : > "$dir/connect.before"
             : > "$dir/connect.log"
             if [[ $kind == fallback ]]; then
                 printf 'accept\t0\nreject\t0\ntotal\t0\n' > "$dir/proxy.before"
