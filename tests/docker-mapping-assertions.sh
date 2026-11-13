@@ -307,13 +307,13 @@ mapping_assert_system_dns() {
     mapping_profile_load "$MAPPING_PROFILE" || return 80
     expected=$(printf '%s\tA\t%s\n%s\tAAAA\tNXDOMAIN\n%s\tA\t%s' \
         "$MAPPING_UPSTREAM_HOST" "$MP_U" "$MAPPING_UPSTREAM_HOST" "$MAPPING_PROXY_HOST" "$MP_X")
-    [[ $(cat "$dir/dns.txt") == "$expected" ]] || return 80
+    [[ $(cat "$dir/dns.txt") == "$expected" ]] || return 1
     for type in A AAAA; do
         raw=$dir/dig-$MAPPING_UPSTREAM_HOST-$type.txt
         [[ -f $raw && ! -L $raw && -s $raw ]] || return 80
         dig_exit=$(mapping_assert_uint_file "$dir/dig-$MAPPING_UPSTREAM_HOST-$type.exit") || return 80
         actual=$(mapping_dns_query product "$MP_D" "$MAPPING_UPSTREAM_HOST" "$type" "$raw" "$dig_exit") || return 80
-        [[ $actual == "$(printf '%s\t%s\t%s' "$MAPPING_UPSTREAM_HOST" "$type" "$([[ $type == A ]] && printf %s "$MP_U" || printf NXDOMAIN)")" ]] || return 80
+        [[ $actual == "$(printf '%s\t%s\t%s' "$MAPPING_UPSTREAM_HOST" "$type" "$([[ $type == A ]] && printf %s "$MP_U" || printf NXDOMAIN)")" ]] || return 1
     done
 }
 
@@ -1843,12 +1843,14 @@ mapping_negative_case_evidence_accept() {
             fi
             request=$(mapping_assert_uint_file "$dir/sync.exit") || return 80
             [[ $request == 0 && $(mapping_assert_uint_file "$dir/fsck.exit") == 0 ]] || return 1
-            mapping_assert_system_dns "$dir" || return 1
+            mapping_assert_system_dns "$dir" || return $?
             mapping_assert_refs_match "$dir" || return 1
             mapping_assert_refs_contain "$dir/refs.expected" "$MPA_UNIQUE_COMMIT" || return 1
             mapping_assert_head_match "$dir" || return 1
+            [[ $(cat "$dir/head.expected") == "$MPA_UNIQUE_COMMIT" ]] || return 1
             [[ $(cat "$dir/head.actual") == "$MPA_UNIQUE_COMMIT" ]] || return 1
             [[ -n $(mapping_assert_log_line "$dir/sync.log" "$MAPPING_ASSERT_MARK_SYSTEM") && -n $(mapping_assert_log_line "$dir/sync.log" '传输失败：直连加动态地址映射') ]] || return 1
+            [[ -z $(mapping_assert_log_line "$dir/sync.log" "$MAPPING_ASSERT_MARK_MAPPING") && -z $(mapping_assert_log_line "$dir/sync.log" "$MAPPING_ASSERT_MARK_PROXY") ]] || return 1
             before=$(mapping_proxy_baseline_total "$dir/proxy.before") || return 80
             after=$(mapping_proxy_baseline_total "$dir/proxy.after") || return 80
             upstream_before=$(mapping_assert_uint_file "$dir/upstream.before") || return 80
@@ -1861,6 +1863,7 @@ mapping_negative_case_evidence_accept() {
                 mapping_assert_reject_connect "$dir/connect.before" "$dir/connect.log" "$((rejects_after - rejects_before))" || return 1
             else
                 (( after == before )) || return 1
+                cmp -s "$dir/connect.before" "$dir/connect.log" || return 1
             fi
             [[ $(mapping_assert_uint_file "$dir/judge.exit") == 1 && $(cat "$dir/reject.layer") == dns ]] || return 1
             return 0

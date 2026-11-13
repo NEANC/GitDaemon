@@ -66,10 +66,10 @@ case_contract() (
         mv "$dir/$name.saved" "$dir/$name"
     done
     printf '1\n' > "$dir/dig-github.com-A.exit"
-    check "$case_name" "$kind" 1 || return 1
+    check "$case_name" "$kind" 80 || return 1
     write_evidence "$case_name" "$kind"
     printf '140.82.112.99\n' > "$dir/dig-github.com-A.txt"
-    check "$case_name" "$kind" 1 || return 1
+    check "$case_name" "$kind" 80 || return 1
     write_evidence "$case_name" "$kind"
     printf '1\n' > "$dir/sync.exit"
     check "$case_name" "$kind" 1 || return 1
@@ -113,6 +113,67 @@ case_contract() (
     check "$case_name" "$kind" 0
 )
 
+raw_contract() (
+    local case_name=$1 kind=$2 dir=$WORK/$1-$2
+    write_evidence "$case_name" "$kind"
+    printf '%s\n' "$MAPPING_ASSERT_MARK_SYSTEM" > "$dir/sync.log"
+    check "$case_name" "$kind" 1 || return 1
+    write_evidence "$case_name" "$kind"
+    printf '%s\n' '传输失败：直连加动态地址映射' "$MAPPING_ASSERT_MARK_MAPPING" "$MAPPING_ASSERT_MARK_SYSTEM" > "$dir/sync.log"
+    check "$case_name" "$kind" 1 || return 1
+    write_evidence "$case_name" "$kind"
+    printf '1\n' > "$dir/dig-github.com-A.exit"
+    check "$case_name" "$kind" 80 || return 1
+    write_evidence "$case_name" "$kind"
+    printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr aa; QUERY: 1, ANSWER: 1\ngithub.com. 0 IN A 140.82.112.99\n;; SERVER: 140.82.112.13#53\n' > "$dir/dig-github.com-A.txt"
+    check "$case_name" "$kind" 1 || return 1
+    write_evidence "$case_name" "$kind"
+    printf 'github.com\tA\t140.82.112.99\ngithub.com\tAAAA\tNXDOMAIN\ngm-proxy\tA\t140.82.112.12\n' > "$dir/dns.txt"
+    check "$case_name" "$kind" 1 || return 1
+    write_evidence "$case_name" "$kind"
+    printf 'other refs/heads/main\n' > "$dir/refs.expected"
+    check "$case_name" "$kind" 1 || return 1
+    write_evidence "$case_name" "$kind"
+    printf 'other\n' > "$dir/head.expected"
+    check "$case_name" "$kind" 1 || return 1
+    write_evidence "$case_name" "$kind"
+    printf '0\n' > "$dir/judge.exit"
+    printf 'dns\n' > "$dir/reject.layer"
+    check "$case_name" "$kind" 1 || return 1
+    write_evidence "$case_name" "$kind"
+    printf '1\n' > "$dir/judge.exit"
+    printf 'mapping\n' > "$dir/reject.layer"
+    check "$case_name" "$kind" 1 || return 1
+    if [[ $kind == direct ]]; then
+        write_evidence "$case_name" "$kind"
+        printf 'authority=github.com:443\tmode=reject\tdial_target=-\n' > "$dir/connect.log"
+        check "$case_name" "$kind" 1 || return 1
+        write_evidence "$case_name" "$kind"
+        printf 'authority=github.com:443\tmode=reject\tdial_target=-\n' > "$dir/connect.before"
+        check "$case_name" "$kind" 1 || return 1
+    fi
+    write_evidence "$case_name" "$kind"
+    printf 'generation\told\n' >> "$dir/identity.tsv"
+    check "$case_name" "$kind" 80 || return 1
+    write_evidence "$case_name" "$kind"
+    printf 'generation\tgen-old\n' > "$dir/identity.tsv"
+    check "$case_name" "$kind" 80 || return 1
+    write_evidence "$case_name" "$kind"
+    check "$case_name" "$kind" 0 || return 1
+    local rc=0
+    mapping_negative_case_evidence_accept "$case_name/$kind" run "mapping-$kind-$case_name" gen-old manifest input "$dir" || rc=$?
+    [[ $rc == 80 ]]
+)
+
+check_binding() (
+    local case_name=$1 kind=$2 dir=$WORK/$1-$2 rc=0
+    mapping_negative_case_evidence_accept "$case_name/$kind" run "mapping-$kind-$case_name" "gen-$case_name-$kind" other input "$dir" || rc=$?
+    [[ $rc == 80 ]] || return 1
+    rc=0
+    mapping_negative_case_evidence_accept "$case_name/$kind" run "mapping-$kind-$case_name" "gen-$case_name-$kind" manifest other "$dir" || rc=$?
+    [[ $rc == 80 ]]
+)
+
 dispatch() (
     local case_name=$1 kind=$2
     IT_EVIDENCE_DIR=$WORK/dispatch-$1-$2
@@ -131,6 +192,8 @@ failed=0
 for case_name in dns-false-green unreachable-map-system; do
     for kind in fallback direct; do
         case_contract "$case_name" "$kind" || failed=1
+        raw_contract "$case_name" "$kind" || failed=1
+        check_binding "$case_name" "$kind" || failed=1
         dispatch "$case_name" "$kind" || failed=1
     done
 done
