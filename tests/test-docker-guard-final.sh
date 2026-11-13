@@ -8,7 +8,7 @@ trap 'rm -rf -- "$ROOT"' EXIT
 docker() {
     case "$*" in
         *'ps -aq --filter'*|*'network ls -q --filter'*|*'volume ls -q --filter'*)
-            if [[ ${QUERY_ERROR:-0} == 1 ]]; then return 1; fi
+            if [[ ${QUERY_ERROR:-0} == 1 || ( ${QUERY_ERROR:-0} == network && $* == *'network ls -q --filter'* ) ]]; then return 1; fi
             [[ ${RESIDUAL:-0} == 0 ]] || printf 'owned-object\n'
             ;;
     esac
@@ -32,7 +32,8 @@ check_cleanup() {
 check_cleanup success 0 0 0 0
 check_cleanup business_failure 17 17 0 0
 RESIDUAL=1 check_cleanup residual 0 2 2 3
-QUERY_ERROR=1 check_cleanup query_failure 0 2 2 3
+QUERY_ERROR=1 check_cleanup query_failure 0 2 2 unknown
+QUERY_ERROR=network RESIDUAL=1 check_cleanup partial_query_failure 0 2 2 unknown
 E=$ROOT/integration_failure RUN=guard RUNNER=gmtest CHILD='' GUARD_BOUND=0
 mkdir -p "$E/control"
 printf 'INTEGRATION_CLEANUP_EXIT=2\n' > "$E/control/integration-status.txt"

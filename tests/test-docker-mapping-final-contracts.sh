@@ -357,12 +357,24 @@ full_waits_for_guard_and_carrier_cleanup() {
     rm -rf "$dir"
 }
 
+unknown_guard_residual_cannot_finalize() {
+    local dir guard carrier rc=0
+    dir=$(mktemp -d); guard=$dir/guard.tsv; carrier=$dir/carrier.tsv
+    business_write "$dir"
+    matrix_write "$dir/mapping-negative-matrix.tsv"
+    printf 'primary_exit\t0\ncleanup_exit\t2\nresidual_count\tunknown\n' > "$guard"
+    printf 'carrier_cleanup_exit\t0\ncarrier_residual_count\t0\nhost_unchanged\tPASS\n' > "$carrier"
+    mapping_finalize "$dir" "$guard" "$carrier" || rc=$?
+    [[ $rc == 1 && ! -e $dir/mapping-full-summary.tsv ]]
+    rm -rf "$dir"
+}
+
 primary_error_wins_over_cleanup() {
     mapping_final_exit 7 2 2 | grep -qx 7 && mapping_final_exit 0 2 2 | grep -qx 2
 }
 
 failed=0
-for name in single_raw_case_is_independently_verified remaining_cases_are_unimplemented placeholder_matrix_cannot_finalize full_requires_all_21_negative_cases any_one_negative_cannot_pass_group negative_matrix_rejects_duplicate_unknown_or_foreign_case negative_matrix_requires_raw_evidence negative_matrix_requires_exact_bound_rows missing_summary_slot_rejected single_mode_cannot_finalize_full handwritten_full_without_matrix_is_rejected finalized_full_requires_bound_sources finalized_full_rejects_duplicate_and_failed_slot finalized_full_rejects_forbidden_field_after_digest_refresh full_waits_for_guard_and_carrier_cleanup finalize_removes_stale_pass finalize_requires_raw_status_and_business primary_error_wins_over_cleanup; do
+for name in single_raw_case_is_independently_verified remaining_cases_are_unimplemented placeholder_matrix_cannot_finalize full_requires_all_21_negative_cases any_one_negative_cannot_pass_group negative_matrix_rejects_duplicate_unknown_or_foreign_case negative_matrix_requires_raw_evidence negative_matrix_requires_exact_bound_rows missing_summary_slot_rejected single_mode_cannot_finalize_full handwritten_full_without_matrix_is_rejected finalized_full_requires_bound_sources finalized_full_rejects_duplicate_and_failed_slot finalized_full_rejects_forbidden_field_after_digest_refresh full_waits_for_guard_and_carrier_cleanup unknown_guard_residual_cannot_finalize finalize_removes_stale_pass finalize_requires_raw_status_and_business primary_error_wins_over_cleanup; do
     rc=0; ( "$name" ) || rc=$?; printf '%s EXIT=%s\n' "$name" "$rc"; [[ $rc == 0 ]] || failed=1
 done
 exit "$failed"
