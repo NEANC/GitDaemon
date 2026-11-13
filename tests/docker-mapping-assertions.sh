@@ -1462,6 +1462,10 @@ mapping_negative_run() {
     else
         rc=$?
         [[ $rc == "$MAPPING_ASSERT_FIXTURE" ]] || rc="$MAPPING_ASSERT_FAIL"
+    if [[ $case_name == dns-false-green || $case_name == unreachable-map-system ]]; then
+        [[ ${MAPPING_ASSERT_JUDGE:-} == 1 ]] || rc="$MAPPING_ASSERT_FAIL"
+        printf '%s\n' "${MAPPING_ASSERT_JUDGE:-}" > "$dir/judge.exit" || rc="$MAPPING_ASSERT_FIXTURE"
+    fi
     fi
     printf '%s\n' "${MAPPING_ASSERT_REJECT_LAYER:-none}" > "$dir/reject.layer" || rc="$MAPPING_ASSERT_FIXTURE"
     if [[ ${MAPPING_ASSERT_DNS_MODE:-none} == upstream ]]; then
@@ -1807,6 +1811,60 @@ mapping_negative_case_evidence_accept() {
     [[ $MPA_RUN_ID == "$run" && $MPA_SCENARIO == "$scenario" && $MPA_GENERATION == "$generation" \
         && $MPA_MANIFEST_SHA256 == "$manifest" && $MPA_INPUT_SHA256 == "$input" ]] || return 80
     case $case_id in
+        dns-false-green/fallback|dns-false-green/direct|unreachable-map-system/fallback|unreachable-map-system/direct)
+            kind=${case_id##*/}
+            local dns_case=${case_id%/*} snapshot dial_exit rejects_before rejects_after
+            [[ $scenario == "mapping-$kind-$dns_case" ]] || return 80
+            for name in control/unique-commit control/snapshot.content sync.log sync.exit dns.txt dig-github.com-A.txt dig-github.com-A.exit dig-github.com-AAAA.txt dig-github.com-AAAA.exit refs.expected refs.actual head.expected head.actual fsck.exit proxy.before proxy.after connect.before connect.log upstream.before upstream.after judge.exit reject.layer; do
+                [[ -f $dir/$name && ! -L $dir/$name && -r $dir/$name ]] || return 80
+            done
+            if [[ $dns_case == unreachable-map-system ]]; then
+                for name in unreachable.txt unreachable.exit unreachable.log; do
+                    [[ -f $dir/$name && ! -L $dir/$name && -r $dir/$name ]] || return 80
+                done
+            fi
+            [[ $(cat "$dir/control/unique-commit") == "$MPA_UNIQUE_COMMIT" ]] || return 1
+            mapping_profile_load "${MAPPING_PROFILE:-}" || return 80
+            [[ $MP_RUN_ID == "$run" && $MP_PROFILE_SHA256 == "$MPA_PROFILE_SHA256" ]] || return 1
+            if [[ -n ${MAPPING_INPUT_ROOT:-} ]]; then
+                [[ $MPA_INPUT_SHA256 == "$(mapping_scenario_frozen_input_hash "$MAPPING_INPUT_ROOT")" ]] || return 1
+            fi
+            if [[ -n ${MAPPING_MANIFEST:-} ]]; then
+                [[ $MPA_MANIFEST_SHA256 == "$(mapping_scenario_hash_of "$MAPPING_MANIFEST")" ]] || return 1
+            fi
+            snapshot=$(cat "$dir/control/snapshot.content") || return 80
+            if [[ $dns_case == dns-false-green ]]; then
+                [[ -z $snapshot && ! -s $dir/control/snapshot.content ]] || return 1
+            else
+                [[ $snapshot == "$MP_N $MAPPING_UPSTREAM_HOST" && $(cat "$dir/unreachable.txt") == "$MP_N" ]] || return 1
+                dial_exit=$(mapping_assert_uint_file "$dir/unreachable.exit") || return 80
+                [[ $dial_exit == 7 || $dial_exit == 28 ]] || return 1
+                mapping_assert_unreachable_log "$dir/unreachable.log" "$dial_exit" || return 1
+            fi
+            request=$(mapping_assert_uint_file "$dir/sync.exit") || return 80
+            [[ $request == 0 && $(mapping_assert_uint_file "$dir/fsck.exit") == 0 ]] || return 1
+            mapping_assert_system_dns "$dir" || return 1
+            mapping_assert_refs_match "$dir" || return 1
+            mapping_assert_refs_contain "$dir/refs.expected" "$MPA_UNIQUE_COMMIT" || return 1
+            mapping_assert_head_match "$dir" || return 1
+            [[ $(cat "$dir/head.actual") == "$MPA_UNIQUE_COMMIT" ]] || return 1
+            [[ -n $(mapping_assert_log_line "$dir/sync.log" "$MAPPING_ASSERT_MARK_SYSTEM") && -n $(mapping_assert_log_line "$dir/sync.log" '传输失败：直连加动态地址映射') ]] || return 1
+            before=$(mapping_proxy_baseline_total "$dir/proxy.before") || return 80
+            after=$(mapping_proxy_baseline_total "$dir/proxy.after") || return 80
+            upstream_before=$(mapping_assert_uint_file "$dir/upstream.before") || return 80
+            upstream_after=$(mapping_assert_uint_file "$dir/upstream.after") || return 80
+            (( upstream_after > upstream_before )) || return 1
+            if [[ $kind == fallback ]]; then
+                rejects_before=$(awk -F '\t' '$1 == "reject" {print $2}' "$dir/proxy.before")
+                rejects_after=$(awk -F '\t' '$1 == "reject" {print $2}' "$dir/proxy.after")
+                (( rejects_after > rejects_before && after > before )) || return 1
+                mapping_assert_reject_connect "$dir/connect.before" "$dir/connect.log" "$((rejects_after - rejects_before))" || return 1
+            else
+                (( after == before )) || return 1
+            fi
+            [[ $(mapping_assert_uint_file "$dir/judge.exit") == 1 && $(cat "$dir/reject.layer") == dns ]] || return 1
+            return 0
+            ;;
         invalid-map/rfc1918/fallback|invalid-map/rfc1918/direct|invalid-map/test-net/fallback|invalid-map/test-net/direct|invalid-map/benchmark/fallback|invalid-map/benchmark/direct)
             kind=${case_id##*/}
             local category=${case_id#invalid-map/} expected snapshot
