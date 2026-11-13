@@ -475,6 +475,9 @@ carrier_cleanup() {
     carrier_holder_verify "$state" || return $?
     script=$(readlink -f -- "${BASH_SOURCE[0]}") || return 77
     carrier_effect nsenter --target "$CS_HOLDER_PID" --net --mount -- bash "$script" internal-cleanup "$state" "$evidence" || return $?
+    carrier_parse_exact "$evidence/guard-final.tsv" 'primary_exit cleanup_exit residual_count' 3 || return 2
+    local value
+    for value in "${CARRIER_PARSED_VALUES[@]}"; do [[ $value == 0 ]] || return 2; done
     state_dir=$(dirname "$state"); run_dir=$(dirname "$CS_EXEC_ROOT")
     carrier_stop_process "$CS_DOCKERD_PID"
     carrier_stop_process "$CS_HOLDER_PID"

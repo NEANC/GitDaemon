@@ -175,6 +175,7 @@ case_cleanup_and_recover_are_identity_bound() {
     printf 'run_id\tcontract\nrecover_sha256\t%s\n' "$digest" > "$scratch/evidence/recovery-binding.tsv"
     chmod 600 "$scratch/evidence/recovery-binding.tsv"
     carrier_path_sha256() { sha256sum "$1" | cut -d' ' -f1; }
+    printf 'primary_exit\t0\ncleanup_exit\t0\nresidual_count\t0\n' > "$scratch/final/guard-final.tsv"
     carrier_cleanup "$state" "$scratch/final" || return 1
     carrier_recover "$state" "$scratch/evidence" --runner-stopped || return 1
     rc=0; carrier_recover "$state" "$scratch/evidence" --unsafe || rc=$?
@@ -814,8 +815,36 @@ case_host_inventory_sorts_collections_and_preserves_inspect_structure() {
     rm -rf "$scratch"
 }
 
+case_cleanup_rejects_missing_or_forged_guard_final_before_stopping_holder() {
+    local scratch approval state manifest guard rc variant
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/approval.tsv; write_approval "$approval" full none
+    state=$scratch/state/contract/state.tsv; manifest=$scratch/manifest.tsv
+    mkdir -p "$scratch/state/contract/evidence"
+    carrier_test_state_write "$approval" "$state" "$manifest"
+    carrier_current_namespace() { printf '4 3001 4 3002\n'; }
+    guard=$scratch/state/contract/evidence/guard-final.tsv
+    for variant in missing missing_key duplicate_key extra_key wrong_primary wrong_cleanup wrong_residual malformed; do
+        case "$variant" in
+            missing) rm -f "$guard" ;;
+            missing_key) printf 'cleanup_exit\t0\nresidual_count\t0\n' > "$guard" ;;
+            duplicate_key) printf 'primary_exit\t0\ncleanup_exit\t0\ncleanup_exit\t2\nresidual_count\t0\n' > "$guard" ;;
+            extra_key) printf 'primary_exit\t0\ncleanup_exit\t0\nresidual_count\t0\nother\t0\n' > "$guard" ;;
+            wrong_primary) printf 'primary_exit\t1\ncleanup_exit\t0\nresidual_count\t0\n' > "$guard" ;;
+            wrong_cleanup) printf 'primary_exit\t0\ncleanup_exit\t2\nresidual_count\t0\n' > "$guard" ;;
+            wrong_residual) printf 'primary_exit\t0\ncleanup_exit\t0\nresidual_count\tunknown\n' > "$guard" ;;
+            malformed) printf 'primary_exit\t0\ncleanup_exit\t0\nresidual_count\t0\textra\n' > "$guard" ;;
+        esac
+        : > "$scratch/order"
+        carrier_effect() { printf 'inner\n' >> "$scratch/order"; }
+        rc=0; carrier_cleanup "$state" "$scratch/state/contract/evidence" || rc=$?
+        [[ $rc != 0 && $(cat "$scratch/order") == inner && -d $scratch/state/contract ]] || { printf 'variant=%s rc=%s\n' "$variant" "$rc"; return 1; }
+    done
+    rm -rf "$scratch"
+}
+
 failed=0
-for name in create_builds_bound_state create_rejects_frozen_input_hash_drift create_waits_for_dockerd_and_rolls_back_exactly create_grants_runner_traverse_without_write create_requires_complete_host_before create_rejects_missing_state_dir_before_side_effects create_requires_matching_host_before_identity create_failure_preserves_host_before run_enters_holder_with_real_guard_args run_requires_host_self_namespace run_uses_fixed_approval_copy run_validates_manifest_attestation_and_profile run_requires_fixed_evidence_root sequence_passes_approved_order_to_guard sequence_run_is_deferred_to_b cleanup_and_recover_are_identity_bound recover_binds_fixed_root_owner_digest_and_run guard_recovery_binding_closes_with_carrier_recover run_rejects_state_hash_drift verify_binds_holder_namespace_and_dockerd_paths approval_requires_exact_21_keys approval_mode_order_pair_is_closed approval_aligns_guard_identity_boundary approval_validates_every_field run_requires_exact_approved_mode_order run_binds_approval_through_state_and_manifest reject_host_namespace reject_reused_holder_pid reject_socket_replacement socket_permissions_reject_world_access independent_dockerd_paths mount_propagation_private host_inventory_uses_closed_readonly_argv host_inventory_requires_formal_state_root host_inventory_rejects_runner_and_foreign_namespace host_inventory_pins_host_identity host_inventory_uses_approved_identity host_inventory_has_no_business_delete_path host_inventory_writes_immutable_snapshot host_inventory_compares_every_command host_inventory_root_does_not_conflict_with_create host_inventory_rejects_overrides_and_pins_socket_daemon host_inventory_after_matches_before_identity host_inventory_requires_sha256_ids host_inventory_hashes_inspect_evidence_and_preserves_identity host_inventory_normalizes_and_sorts_rules host_inventory_sorts_collections_and_preserves_inspect_structure; do
+for name in create_builds_bound_state create_rejects_frozen_input_hash_drift create_waits_for_dockerd_and_rolls_back_exactly create_grants_runner_traverse_without_write create_requires_complete_host_before create_rejects_missing_state_dir_before_side_effects create_requires_matching_host_before_identity create_failure_preserves_host_before run_enters_holder_with_real_guard_args run_requires_host_self_namespace run_uses_fixed_approval_copy run_validates_manifest_attestation_and_profile run_requires_fixed_evidence_root sequence_passes_approved_order_to_guard sequence_run_is_deferred_to_b cleanup_and_recover_are_identity_bound recover_binds_fixed_root_owner_digest_and_run guard_recovery_binding_closes_with_carrier_recover run_rejects_state_hash_drift verify_binds_holder_namespace_and_dockerd_paths approval_requires_exact_21_keys approval_mode_order_pair_is_closed approval_aligns_guard_identity_boundary approval_validates_every_field run_requires_exact_approved_mode_order run_binds_approval_through_state_and_manifest reject_host_namespace reject_reused_holder_pid reject_socket_replacement socket_permissions_reject_world_access independent_dockerd_paths mount_propagation_private host_inventory_uses_closed_readonly_argv host_inventory_requires_formal_state_root host_inventory_rejects_runner_and_foreign_namespace host_inventory_pins_host_identity host_inventory_uses_approved_identity host_inventory_has_no_business_delete_path host_inventory_writes_immutable_snapshot host_inventory_compares_every_command host_inventory_root_does_not_conflict_with_create host_inventory_rejects_overrides_and_pins_socket_daemon host_inventory_after_matches_before_identity host_inventory_requires_sha256_ids host_inventory_hashes_inspect_evidence_and_preserves_identity host_inventory_normalizes_and_sorts_rules host_inventory_sorts_collections_and_preserves_inspect_structure cleanup_rejects_missing_or_forged_guard_final_before_stopping_holder; do
     rc=0
     ( "case_$name" ) || rc=$?
     printf '%s EXIT=%s\n' "$name" "$rc"
