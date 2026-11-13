@@ -39,7 +39,8 @@ full_clears_filter() {
     mkdir -p "$scratch/source/tests" "$scratch/bin"
     cat > "$scratch/source/tests/test-docker-network.sh" <<'STUB'
 #!/usr/bin/env bash
-printf 'IT_FILTER=%s\n' "${IT_FILTER-}" >> "$RUNNER_ENTRY_LOG"
+printf 'IT_FILTER=%s\nIT_MAPPING_SCENARIO=%s\nIT_MAPPING_ORDER=%s\n' \
+    "${IT_FILTER-}" "${IT_MAPPING_SCENARIO-}" "${IT_MAPPING_ORDER-}" >> "$RUNNER_ENTRY_LOG"
 exit 0
 STUB
     cat > "$scratch/source/tests/docker-validation-environment.sh" <<'STUB'
@@ -56,9 +57,11 @@ STUB
     printf 'daemon_id\t%s\n' "$DOCKER_STUB_ID" > "$scratch/manifest.tsv"
     cmd=$(guard_runner_command full "$scratch/source" run "$scratch/evidence" product tools \
         "$scratch/manifest.tsv" "$scratch/attestation" "$scratch/profile") || cmd=''
-    ( PATH="$scratch/bin:$PATH"; export IT_FILTER=o1; eval "$cmd" ) || rc=$?
+    ( PATH="$scratch/bin:$PATH"; export IT_FILTER=o1 IT_MAPPING_SCENARIO=direct IT_MAPPING_ORDER=direct,fallback; eval "$cmd" ) || rc=$?
     [[ $rc == 0 ]] || { printf 'FAIL full clears-filter rc=%s\n' "$rc"; status=1; }
     grep -qx 'IT_FILTER=' "$scratch/runner-entry.log" || { printf 'FAIL full did not clear IT_FILTER\n'; status=1; }
+    grep -qx 'IT_MAPPING_SCENARIO=' "$scratch/runner-entry.log" || { printf 'FAIL full did not clear IT_MAPPING_SCENARIO\n'; status=1; }
+    grep -qx 'IT_MAPPING_ORDER=' "$scratch/runner-entry.log" || { printf 'FAIL full did not clear IT_MAPPING_ORDER\n'; status=1; }
     rm -rf "$scratch"
     return "$status"
 }

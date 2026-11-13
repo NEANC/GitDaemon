@@ -274,6 +274,7 @@ guard_runner_command() {
                 extra+=(IT_MAPPING_ORDER="$order")
                 routing='--mapping-sequence'
             elif [[ $mode == full ]]; then
+                filter+=(-u IT_MAPPING_SCENARIO -u IT_MAPPING_ORDER)
                 script+=$'\n''[[ ${IT_DEFER_MAPPING:-} != 1 ]] || exit 2'
             else
                 # 单项 mapping 模式各自独立入口，不跑旧业务断言；未接线时由入口 fail-closed。
