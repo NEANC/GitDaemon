@@ -1510,6 +1510,26 @@ integration_negative_slot() {
     esac
 }
 
+integration_run_input_prepare() {
+    local file=$IT_EVIDENCE_DIR/control/mapping-run-input.tsv manifest input
+    [[ -z ${IT_MAPPING_SCENARIO:-} && -z ${IT_MAPPING_ORDER:-} ]] || return 0
+    [[ ${IT_CONTROL_DIR:-} == "$IT_EVIDENCE_DIR/control" && ${MAPPING_MANIFEST:-} == "${GUARD_RUNNER_MANIFEST:-}" && -n ${GUARD_RUNNER_MANIFEST:-} && ${VE_RUN_ID:-} == "$IT_RUN_ID" ]] || return 80
+    if [[ ${IT_RUN_INPUT_CREATED:-0} == 1 ]]; then
+        [[ -f $file && ! -L $file && -r $file ]] || return 80
+    else
+        [[ ! -e $file && ! -L $file ]] || return 80
+    fi
+    manifest=$(mapping_scenario_hash_of "$GUARD_RUNNER_MANIFEST") || return 80
+    input=$(mapping_scenario_frozen_input_hash "$IT_EVIDENCE_DIR") || return 80
+    if [[ ${IT_RUN_INPUT_CREATED:-0} == 1 ]]; then
+        printf 'run_id\t%s\nmanifest_sha256\t%s\ninput_sha256\t%s\n' "$IT_RUN_ID" "$manifest" "$input" | cmp -s - "$file" || return 80
+    else
+        (set -C; printf 'run_id\t%s\nmanifest_sha256\t%s\ninput_sha256\t%s\n' "$IT_RUN_ID" "$manifest" "$input" > "$file") || return 80
+        IT_RUN_INPUT_CREATED=1
+    fi
+    return 0
+}
+
 integration_negative_matrix_append() {
     local case_id=$1 dir=$2 file=$IT_EVIDENCE_DIR/control/mapping-negative-matrix.tsv
     local input manifest
@@ -1519,7 +1539,7 @@ integration_negative_matrix_append() {
     else
         [[ ! -e $file && ! -L $file ]] || return 80
     fi
-    [[ ${IT_CONTROL_DIR:-} == "$IT_EVIDENCE_DIR/control" && -n ${MAPPING_MANIFEST:-} ]] || return 80
+    integration_run_input_prepare || return 80
     mapping_assert_identity_load "$dir" || return 80
     input=$(mapping_scenario_frozen_input_hash "$IT_EVIDENCE_DIR") || return 80
     manifest=$(mapping_scenario_hash_of "$MAPPING_MANIFEST") || return 80
@@ -1575,7 +1595,9 @@ check_mapping_negative() {
         *" $case_id "*) ;;
         *) return 2 ;;
     esac
-    if [[ $case_id == missing-map/fallback || $case_id == missing-map/direct || $case_id == invalid-map/rfc1918/fallback || $case_id == invalid-map/rfc1918/direct || $case_id == invalid-map/test-net/fallback || $case_id == invalid-map/test-net/direct || $case_id == invalid-map/benchmark/fallback || $case_id == invalid-map/benchmark/direct || $case_id == dns-false-green/fallback || $case_id == dns-false-green/direct || $case_id == unreachable-map-system/fallback || $case_id == unreachable-map-system/direct || $case_id == wrong_proxy_ca || $case_id == wrong_proxy_san || $case_id == wrong_upstream_ca || $case_id == wrong_upstream_san || $case_id == isolation/* ]]; then
+    if ! integration_run_input_prepare; then
+        rc=80
+    elif [[ $case_id == missing-map/fallback || $case_id == missing-map/direct || $case_id == invalid-map/rfc1918/fallback || $case_id == invalid-map/rfc1918/direct || $case_id == invalid-map/test-net/fallback || $case_id == invalid-map/test-net/direct || $case_id == invalid-map/benchmark/fallback || $case_id == invalid-map/benchmark/direct || $case_id == dns-false-green/fallback || $case_id == dns-false-green/direct || $case_id == unreachable-map-system/fallback || $case_id == unreachable-map-system/direct || $case_id == wrong_proxy_ca || $case_id == wrong_proxy_san || $case_id == wrong_upstream_ca || $case_id == wrong_upstream_san || $case_id == isolation/* ]]; then
         local MAPPING_ASSERT_TARGET=${case_id#*/}
         if [[ $case_id == invalid-map/* ]]; then case_name=${case_id%/*}; fi
         mapping_negative_run "$case_name" "$kind" "$dir" || rc=$?
@@ -1684,6 +1706,7 @@ integration_mapping_scenarios() {
 # 单项 mode 因此不能作为 full 结论：其汇总缺少另一正例与全部负例分组。
 integration_register_mapping_group() {
     local kind case_id case_kind
+    MAPPING_MANIFEST=${GUARD_RUNNER_MANIFEST:-${MAPPING_MANIFEST:-}}
     local -a kinds=()
     while IFS= read -r kind; do kinds+=("$kind"); done < <(integration_mapping_scenarios)
     [[ ${#kinds[@]} -gt 0 ]] || return 1

@@ -8,14 +8,18 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 IT_EVIDENCE_DIR=$TEST_ROOT/evidence
 mkdir -p "$IT_EVIDENCE_DIR/control"
 IT_CONTROL_DIR=$IT_EVIDENCE_DIR/control
-MAPPING_MANIFEST=$TEST_ROOT/manifest
+GUARD_RUNNER_MANIFEST=$TEST_ROOT/manifest
+MAPPING_MANIFEST=$GUARD_RUNNER_MANIFEST
+VE_RUN_ID=$IT_RUN_ID
 MAPPING_INPUT_ROOT=$IT_EVIDENCE_DIR
 MAPPING_PROFILE=$TEST_ROOT/profile.tsv
 MAPPING_PRODUCT_IMAGE=product
 printf 'manifest\n' > "$MAPPING_MANIFEST"
 printf 'input\n' > "$IT_EVIDENCE_DIR/input"
+sha256sum "$IT_EVIDENCE_DIR/input" > "$IT_EVIDENCE_DIR/inputs.sha256"
+sha256sum "$IT_EVIDENCE_DIR/inputs.sha256" | cut -d' ' -f1 > "$IT_EVIDENCE_DIR/inputs.sha256.digest"
 printf 'schema_version\t1\nrun_id\t%s\ncidr\t140.82.112.0/24\ngateway\t140.82.112.1\nP\t140.82.112.10\nU\t140.82.112.11\nX\t140.82.112.12\nD\t140.82.112.13\nN\t140.82.112.14\nnetwork_name\tgm-%s-m-net\nbridge\tm%s\n' "$IT_RUN_ID" "$IT_RUN_ID" "$IT_RUN_ID" > "$MAPPING_PROFILE"
-mapping_scenario_frozen_input_hash() { mapping_scenario_hash_of "$1/input"; }
+mapping_scenario_input_facts() { printf '0 644\n'; }
 mapping_network_id_load() { printf 'net\n'; }
 check_mapping_sync() { return 0; }
 mapping_negative_run() {
