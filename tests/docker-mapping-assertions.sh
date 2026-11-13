@@ -258,6 +258,21 @@ mapping_assert_connect_all_legal() {
     done < "$file"
 }
 
+mapping_assert_reject_connect() {
+    local before=${1:-} after=${2:-} baseline lines
+    [[ -f $before && ! -L $before && -f $after && ! -L $after ]] || return 1
+    baseline=$(wc -c < "$before") || return 1
+    (( $(wc -c < "$after") > baseline )) || return 1
+    head -c "$baseline" "$after" | cmp -s - "$before" || return 1
+    lines=$(tail -c "+$((baseline + 1))" "$after") || return 1
+    [[ -n $lines ]] || return 1
+    printf '%s\n' "$lines" | awk -F '\t' -v auth="authority=$MAPPING_PROXY_AUTHORITY" '
+        NF == 3 && $1 == auth && $2 == "mode=reject" && $3 == "dial_target=-" { found=1; next }
+        { exit 1 }
+        END { if (!found) exit 1 }
+    '
+}
+
 # dns.txt 必须证明受控 DNS 状态：github.com 的 A 与 AAAA 为 NXDOMAIN（成功不依赖系统 DNS），
 # gm-proxy 解析到 X。记录数、名称、类型或取值任一不符一律拒绝。
 mapping_assert_dns_file() {
@@ -288,7 +303,7 @@ mapping_assert_dns_file() {
 }
 
 mapping_assert_system_dns() {
-    local dir=${1:-} name type raw actual expected
+    local dir=${1:-} name type raw actual expected dig_exit
     [[ -f $dir/dns.txt && ! -L $dir/dns.txt ]] || return 80
     mapping_profile_load "$MAPPING_PROFILE" || return 80
     expected=$(printf '%s\tA\t%s\n%s\tAAAA\tNXDOMAIN\n%s\tA\t%s' \
@@ -297,7 +312,8 @@ mapping_assert_system_dns() {
     for type in A AAAA; do
         raw=$dir/dig-$MAPPING_UPSTREAM_HOST-$type.txt
         [[ -f $raw && ! -L $raw && -s $raw ]] || return 80
-        actual=$(mapping_dns_query product "$MP_D" "$MAPPING_UPSTREAM_HOST" "$type" "$raw" 0) || return 80
+        dig_exit=$(mapping_assert_uint_file "$dir/dig-$MAPPING_UPSTREAM_HOST-$type.exit") || return 80
+        actual=$(mapping_dns_query product "$MP_D" "$MAPPING_UPSTREAM_HOST" "$type" "$raw" "$dig_exit") || return 80
         [[ $actual == "$(printf '%s\t%s\t%s' "$MAPPING_UPSTREAM_HOST" "$type" "$([[ $type == A ]] && printf %s "$MP_U" || printf NXDOMAIN)")" ]] || return 80
     done
 }
@@ -655,6 +671,9 @@ mapping_scenario_dns_state() {
         rc=0
         mapping_fixture_docker exec "${MAPPING_ASSERT_PRODUCT:-$(mapping_dns_container)}" \
             dig +time=1 +tries=1 "@$MP_D" "$name" "$type" > "$raw" 2>&1 || rc=$?
+        if [[ ${MAPPING_ASSERT_CASE:-} == dns-false-green || ${MAPPING_ASSERT_CASE:-} == unreachable-map-system ]]; then
+            printf '%s\n' "$rc" > "$dir/dig-$name-$type.exit" || return "$MAPPING_ASSERT_FIXTURE"
+        fi
         mapping_dns_query "${MAPPING_ASSERT_PRODUCT:-dns}" "$MP_D" "$name" "$type" "$raw" "$rc" \
             || return "$MAPPING_ASSERT_FIXTURE"
     done
@@ -1064,6 +1083,9 @@ mapping_scenario_evidence() {
     MAPPING_PROXY_RUN_ID=$generation
     mapping_scenario_fixture_prepare "$kind" "$scenario" "$dir" || return "$MAPPING_ASSERT_FIXTURE"
     mapping_scenario_calibrate "$kind" "$scenario" "$dir" || return "$MAPPING_ASSERT_FIXTURE"
+    if [[ $kind == fallback && ( ${MAPPING_ASSERT_CASE:-} == dns-false-green || ${MAPPING_ASSERT_CASE:-} == unreachable-map-system ) ]]; then
+        mapping_scenario_connect_evidence "$kind" "$scenario" "$dir" > "$dir/connect.before" || return "$MAPPING_ASSERT_FIXTURE"
+    fi
     if [[ ${MAPPING_ASSERT_DNS_MODE:-none} == upstream ]]; then
         local MAPPING_ASSERT_KIND=$kind
         mapping_dns_set upstream "$scenario" "$dir" || return "$MAPPING_ASSERT_FIXTURE"
@@ -1247,6 +1269,7 @@ mapping_negative_rejected() {
                 rejects_before=$(awk -F '\t' '$1 == "reject" {print $2}' "$dir/proxy.before")
                 rejects_after=$(awk -F '\t' '$1 == "reject" {print $2}' "$dir/proxy.after")
                 (( rejects_after > rejects_before )) || return 1
+                mapping_assert_reject_connect "$dir/connect.before" "$dir/connect.log" || return 1
             else
                 (( after == before )) || return 1
             fi

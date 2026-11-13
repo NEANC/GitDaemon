@@ -214,7 +214,12 @@ sa_doubles() {
         local accept=${D_ACCEPT_AFTER:-0} reject=${D_REJECT_AFTER:-0}
         printf 'accept\t%s\nreject\t%s\ntotal\t%s\n' "$accept" "$reject" "$((accept + reject))"
     }
-    mapping_scenario_connect_evidence() { printf '%s' "${D_CONNECT:-}"; }
+    mapping_scenario_connect_evidence() {
+        if [[ ${MAPPING_ASSERT_CASE:-} == dns-false-green || ${MAPPING_ASSERT_CASE:-} == unreachable-map-system ]]; then
+            [[ -f $3/sync.exit ]] || return 0
+        fi
+        printf '%s' "${D_CONNECT:-}"
+    }
     mapping_scenario_local_refs() {
         [[ ${MAPPING_ASSERT_CASE:-} != missing-map ]] || return 0
         printf '%s\n' "${D_REFS_ACTUAL:-}"
@@ -242,6 +247,8 @@ sa_doubles() {
         if [[ ${MAPPING_ASSERT_CASE:-} == dns-false-green || ${MAPPING_ASSERT_CASE:-} == unreachable-map-system ]]; then
             printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr aa; QUERY: 1, ANSWER: 1\ngithub.com. 0 IN A %s\n;; SERVER: %s#53\n' "$MP_U" "$MP_D" > "$3/dig-$MAPPING_UPSTREAM_HOST-A.txt"
             printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\n;; flags: qr aa; QUERY: 1, ANSWER: 0\n;; SERVER: %s#53\n' "$MP_D" > "$3/dig-$MAPPING_UPSTREAM_HOST-AAAA.txt"
+            printf '0\n' > "$3/dig-$MAPPING_UPSTREAM_HOST-A.exit"
+            printf '0\n' > "$3/dig-$MAPPING_UPSTREAM_HOST-AAAA.exit"
         fi
     }
     mapping_dns_set() { return 0; }
@@ -607,10 +614,12 @@ sa_negative_overrides() {
         dns-false-green)
             D_SYNC_EXIT=0
             D_LOG=$'传输失败：直连加动态地址映射；尝试下一路径\n同步传输路径：直连系统 DNS\n'
+            D_CONNECT=$'authority=github.com:443\tmode=reject\tdial_target=-\n'
             ;;
         unreachable-map-system)
             D_SYNC_EXIT=0
             D_LOG=$'传输失败：配置的 HTTPS 代理；尝试下一路径\n传输失败：直连加动态地址映射；尝试下一路径\n同步传输路径：直连系统 DNS\n'
+            D_CONNECT=$'authority=github.com:443\tmode=reject\tdial_target=-\n'
             ;;
         wrong_proxy_ca|wrong_proxy_san)
             D_SYNC_EXIT=1

@@ -136,6 +136,10 @@ dns_false_green_requires_refs_head_before_dns() {
     printf 'github.com\tA\t%s\ngithub.com\tAAAA\tNXDOMAIN\ngm-proxy\tA\t%s\n' "$MP_U" "$MP_X" > "$dir/dns.txt"
     printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr aa; QUERY: 1, ANSWER: 1\ngithub.com. 0 IN A %s\n;; SERVER: %s#53\n' "$MP_U" "$MP_D" > "$dir/dig-github.com-A.txt"
     printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\n;; flags: qr aa; QUERY: 1, ANSWER: 0\n;; SERVER: %s#53\n' "$MP_D" > "$dir/dig-github.com-AAAA.txt"
+    printf '0\n' > "$dir/dig-github.com-A.exit"
+    printf '0\n' > "$dir/dig-github.com-AAAA.exit"
+    : > "$dir/connect.before"
+    printf 'authority=github.com:443\tmode=reject\tdial_target=-\n' > "$dir/connect.log"
     mapping_negative_rejected dns-false-green fallback "$dir" || rc=$?
     [[ $rc == 80 ]] || return 1
     printf 'abc\trefs/heads/main\n' > "$dir/refs.actual"
@@ -160,6 +164,8 @@ missing_invalid_and_unreachable_keep_distinct_causes() {
     printf 'github.com\tA\t%s\ngithub.com\tAAAA\tNXDOMAIN\ngm-proxy\tA\t%s\n' "$MP_U" "$MP_X" > "$dir/dns.txt"
     printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr aa; QUERY: 1, ANSWER: 1\ngithub.com. 0 IN A %s\n;; SERVER: %s#53\n' "$MP_U" "$MP_D" > "$dir/dig-github.com-A.txt"
     printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\n;; flags: qr aa; QUERY: 1, ANSWER: 0\n;; SERVER: %s#53\n' "$MP_D" > "$dir/dig-github.com-AAAA.txt"
+    printf '0\n' > "$dir/dig-github.com-A.exit"
+    printf '0\n' > "$dir/dig-github.com-AAAA.exit"
     printf 'accept\t0\nreject\t0\ntotal\t0\n' > "$dir/proxy.before"
     cp "$dir/proxy.before" "$dir/proxy.after"
     MAPPING_ASSERT_SNAPSHOT_MODE=unallocated MP_N=140.82.112.14
@@ -328,12 +334,16 @@ dns_negative_four_cases_require_complete_evidence() {
             printf 'github.com\tA\t%s\ngithub.com\tAAAA\tNXDOMAIN\ngm-proxy\tA\t%s\n' "$MP_U" "$MP_X" > "$dir/dns.txt"
             printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr aa; QUERY: 1, ANSWER: 1\ngithub.com. 0 IN A %s\n;; SERVER: %s#53\n' "$MP_U" "$MP_D" > "$dir/dig-github.com-A.txt"
             printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\n;; flags: qr aa; QUERY: 1, ANSWER: 0\n;; SERVER: %s#53\n' "$MP_D" > "$dir/dig-github.com-AAAA.txt"
+            printf '0\n' > "$dir/dig-github.com-A.exit"
+            printf '0\n' > "$dir/dig-github.com-AAAA.exit"
             printf '0\n' > "$dir/upstream.before"
             printf '1\n' > "$dir/upstream.after"
             : > "$dir/connect.log"
             if [[ $kind == fallback ]]; then
                 printf 'accept\t0\nreject\t0\ntotal\t0\n' > "$dir/proxy.before"
                 printf 'accept\t0\nreject\t1\ntotal\t1\n' > "$dir/proxy.after"
+                : > "$dir/connect.before"
+                printf 'authority=github.com:443\tmode=reject\tdial_target=-\n' > "$dir/connect.log"
             else
                 printf 'accept\t0\nreject\t0\ntotal\t0\n' > "$dir/proxy.before"
                 cp "$dir/proxy.before" "$dir/proxy.after"
@@ -350,6 +360,24 @@ dns_negative_four_cases_require_complete_evidence() {
             MAPPING_ASSERT_JUDGE=0 rc=0
             mapping_negative_rejected "$case_name" "$kind" "$dir" || rc=$?
             [[ $rc == 0 && $MAPPING_ASSERT_JUDGE == 1 && $MAPPING_ASSERT_REJECT_LAYER == dns ]] || return 1
+            for file in dig-github.com-A.exit dig-github.com-AAAA.exit; do
+                printf '9\n' > "$dir/$file"
+                rc=0; mapping_negative_rejected "$case_name" "$kind" "$dir" || rc=$?
+                [[ $rc == 80 ]] || return 1
+                printf '0\n' > "$dir/$file"
+            done
+            if [[ $kind == fallback ]]; then
+                : > "$dir/connect.log"
+                rc=0; mapping_negative_rejected "$case_name" "$kind" "$dir" || rc=$?
+                [[ $rc == 1 ]] || return 1
+                printf 'authority=github.com:443\tmode=accept\tdial_target=140.82.112.11:443\n' > "$dir/connect.log"
+                rc=0; mapping_negative_rejected "$case_name" "$kind" "$dir" || rc=$?
+                [[ $rc == 1 ]] || return 1
+                printf 'authority=other:443\tmode=reject\tdial_target=-\n' > "$dir/connect.log"
+                rc=0; mapping_negative_rejected "$case_name" "$kind" "$dir" || rc=$?
+                [[ $rc == 1 ]] || return 1
+                printf 'authority=github.com:443\tmode=reject\tdial_target=-\n' > "$dir/connect.log"
+            fi
             printf 'other\n' > "$dir/head.expected"
             printf 'other\n' > "$dir/head.actual"
             rc=0; mapping_negative_rejected "$case_name" "$kind" "$dir" || rc=$?
