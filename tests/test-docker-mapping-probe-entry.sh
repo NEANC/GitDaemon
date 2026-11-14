@@ -124,7 +124,8 @@ probe_entry_case() {
             request=$CASE_DIR/control/request-1
             if [[ -s $request ]]; then
                 read -r action generation network digest nonce < "$request"
-                [[ $action == mapping-ready && $network == gm-mtest-m-net ]] || exit 1
+                [[ $action == mapping-ready && $network =~ ^[0-9a-f]{64}$ ]] || exit 1
+                [[ $network == "$(awk -F '\t' '$2 == "register" && $3 == "network" && $6 == "mapping" && $7 == "network" {print $4}' "$CASE_DIR/control/resources/ledger.tsv")" ]] || exit 1
                 [[ $digest == "$(sha256sum "$CASE_DIR/profile" | cut -d' ' -f1)" ]] || exit 1
                 [[ -s $CASE_DIR/control/resources/ledger.tsv ]] || exit 1
                 [[ -f $CASE_DIR/mapping-evidence-volume.txt ]] || exit 1
