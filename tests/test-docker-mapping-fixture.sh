@@ -166,6 +166,8 @@ contract_mapping_driver() {
     resource_docker() { docker "$@"; }
     validation_environment_verify() { return 0; }
     validation_runner_verify() { return 0; }
+    guard_mapping_witness_install() { return 0; }
+    guard_gm() { return 0; }
     # 降权边界替身：模拟 runner 写入 PID，并按开关发送 READY 或 READY 前的 snapshot 请求。
     su() {
         printf 'pid\t%s\nstart_ticks\t1\nboot_id\tboot\nmanifest_sha256\tdigest\n' "$BASHPID" > "$SCRATCH/evidence/control/runner-handshake.tsv"
@@ -197,9 +199,10 @@ contract_mapping_driver() {
 
 # 未 READY 时不得创建启动许可；READY 绑定档案哈希与 network ID 后才放行，且产品地址不被改写。
 mapping_requires_ready() {
-    local failed=0 ready actual
+    local failed=0 ready actual iteration_failed
     for ready in 0 1; do
-        SCRATCH=$(mktemp -d /var/lib/gm-mapping-ready.XXXXXXXX)
+        SCRATCH=$(mktemp -d /home/gmtest/gm-mapping-ready.XXXXXXXX)
+        iteration_failed=0
         profile_write "$SCRATCH/profile.tsv"
         MAPPING_SHA=$(sha256sum "$SCRATCH/profile.tsv" | cut -d' ' -f1)
         MAPPING_NETID=netid-abc
@@ -210,23 +213,30 @@ mapping_requires_ready() {
         bash -c contract_mapping_driver > "$SCRATCH/out" 2>&1 || actual=$?
         if [[ $ready == 0 ]]; then
             printf 'NO_READY exit=%s\n' "$actual"
-            [[ ! -e $SCRATCH/evidence/control/ack-1 ]] || { printf 'ack created without READY\n'; failed=1; }
-            if grep -q -- '--comment mtest-' "$SCRATCH/rules" 2>/dev/null; then printf 'rules installed without READY\n'; failed=1; fi
+            [[ $actual == 0 ]] || iteration_failed=1
+            [[ ! -e $SCRATCH/evidence/control/ack-1 ]] || { printf 'ack created without READY\n'; iteration_failed=1; }
+            if grep -q -- '--comment mtest-' "$SCRATCH/rules" 2>/dev/null; then printf 'rules installed without READY\n'; iteration_failed=1; fi
             # READY 前只允许建空链并由清理撤销：断言无规则挂载且建链与撤链数量等价。
             if grep -Eq -- '-(A|I) .*(MEmtest|Mtest|MRmtest)' "$SCRATCH/rules" 2>/dev/null; then
-                printf 'mapping rules referenced without READY\n'; failed=1
+                printf 'mapping rules referenced without READY\n'; iteration_failed=1
             fi
             local created removed
             created=$(grep -c -- '-N ' "$SCRATCH/rules" 2>/dev/null || true)
             removed=$(grep -c -- '-X ' "$SCRATCH/rules" 2>/dev/null || true)
-            [[ ${created:-0} == "${removed:-0}" ]] || { printf 'chains not reversed: created=%s removed=%s\n' "$created" "$removed"; failed=1; }
+            [[ ${created:-0} == "${removed:-0}" ]] || { printf 'chains not reversed: created=%s removed=%s\n' "$created" "$removed"; iteration_failed=1; }
         else
             printf 'WITH_READY exit=%s\n' "$actual"
-            [[ -e $SCRATCH/evidence/control/ack-1 ]] || { printf 'ack missing after READY\n'; failed=1; }
-            grep -q -- '--comment mtest-dns-udp' "$SCRATCH/rules" || { printf 'mapping drop rules missing\n'; failed=1; }
-            grep -q -- '-s 140.82.112.10/32 -d 140.82.112.11/32 -p tcp --dport 443' "$SCRATCH/rules" || { printf 'mapping accept rules missing\n'; failed=1; }
+            [[ $actual == 0 ]] || iteration_failed=1
+            [[ -e $SCRATCH/evidence/control/ack-1 ]] || { printf 'ack missing after READY\n'; iteration_failed=1; }
+            grep -q -- '--comment mtest-dns-udp' "$SCRATCH/rules" || { printf 'mapping drop rules missing\n'; iteration_failed=1; }
+            grep -q -- '-s 140.82.112.10/32 -d 140.82.112.11/32 -p tcp --dport 443' "$SCRATCH/rules" || { printf 'mapping accept rules missing\n'; iteration_failed=1; }
         fi
-        rm -rf "$SCRATCH"
+        if [[ $iteration_failed == 0 ]]; then
+            rm -rf -- "$SCRATCH"
+        else
+            printf 'READY evidence retained: %s\n' "$SCRATCH"
+            failed=1
+        fi
     done
     # 启动包装器按角色赋冻结地址：product 用 P，其余角色不得被赋 P。
     mkdir -p "$WORK/profile"
@@ -1960,6 +1970,7 @@ evidence_helper_keeps_safe_options'
 
 case "${1:-all}" in
     network) TESTS=$MAPPING_NETWORK_TESTS ;;
+    ready) TESTS=mapping_requires_ready ;;
     proxy-relay) TESTS=$MAPPING_PROXY_RELAY_TESTS ;;
     evidence-volume) TESTS=$MAPPING_EVIDENCE_VOLUME_TESTS ;;
     tls-proxy) TESTS=$MAPPING_TLS_TESTS ;;
