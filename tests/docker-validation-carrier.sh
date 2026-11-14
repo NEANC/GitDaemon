@@ -415,7 +415,7 @@ carrier_holder_verify() {
 
 # 绑定固定审批副本、state 与 manifest 后运行封闭模式。
 carrier_run() {
-    local state=$1 manifest=$2 attestation=$3 profile=$4 mode=$5 evidence=$6 order=$7 approval state_hash expected_hash requested_order guard_path
+    local state=$1 manifest=$2 attestation=$3 profile=$4 mode=$5 evidence=$6 order=$7 approval state_hash expected_hash requested_order guard_path primary=0 cleanup=0 inventory=0 compared=0 final=0
     [[ $# == 7 ]] || return 2
     carrier_manifest_load "$manifest" || return $?
     [[ $(carrier_path_sha256 "$attestation") == "$CM_ATTESTATION_SHA" ]] || return 77
@@ -449,7 +449,144 @@ carrier_run() {
         carrier_effect nsenter --target "$CS_HOLDER_PID" --net --mount -- env IT_MAPPING_ORDER="$order" bash "$guard_path" --mode "$mode" --source-dir "$CARRIER_SOURCE_DIR" --run-id "$CS_RUN_ID" --evidence-dir "$evidence" --runner-user "$CARRIER_RUNNER_USER" --product-image "$CARRIER_PRODUCT_IMAGE_ID" --tools-image "$CARRIER_TOOLS_IMAGE_ID" --environment-manifest "$manifest" --offline-attestation "$attestation" --mapping-profile "$profile"
         return $?
     fi
-    carrier_effect nsenter --target "$CS_HOLDER_PID" --net --mount -- env -u IT_MAPPING_ORDER bash "$guard_path" --mode "$mode" --source-dir "$CARRIER_SOURCE_DIR" --run-id "$CS_RUN_ID" --evidence-dir "$evidence" --runner-user "$CARRIER_RUNNER_USER" --product-image "$CARRIER_PRODUCT_IMAGE_ID" --tools-image "$CARRIER_TOOLS_IMAGE_ID" --environment-manifest "$manifest" --offline-attestation "$attestation" --mapping-profile "$profile"
+    carrier_effect nsenter --target "$CS_HOLDER_PID" --net --mount -- env -u IT_MAPPING_ORDER bash "$guard_path" --mode "$mode" --source-dir "$CARRIER_SOURCE_DIR" --run-id "$CS_RUN_ID" --evidence-dir "$evidence" --runner-user "$CARRIER_RUNNER_USER" --product-image "$CARRIER_PRODUCT_IMAGE_ID" --tools-image "$CARRIER_TOOLS_IMAGE_ID" --environment-manifest "$manifest" --offline-attestation "$attestation" --mapping-profile "$profile" || primary=$?
+    [[ $mode == full ]] || return "$primary"
+    carrier_cleanup "$state" "$evidence" || cleanup=$?
+    if (( cleanup == 0 )); then
+        carrier_host_inventory "$approval" "$(dirname "$state")" after || inventory=$?
+        if (( inventory == 0 )); then
+            carrier_host_inventory_compare "$(dirname "$state")" || compared=$?
+        fi
+    fi
+    carrier_write_final "$evidence" "$primary" "$cleanup" "$inventory" "$compared" "$state" || final=$?
+    (( primary == 0 )) || return "$primary"
+    (( cleanup == 0 && inventory == 0 )) || return 2
+    (( compared == 0 )) || return "$compared"
+    (( final == 0 )) || return "$final"
+    return 0
+}
+
+# 读取单个进程命令行；进程已退出返回 1，存在但无法读取返回 2。
+carrier_process_cmdline() {
+    local pid=$1 raw
+    [[ -r /proc/$pid/cmdline ]] || { [[ -d /proc/$pid ]] && return 2; return 1; }
+    raw=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) || return 1
+    printf '%s\n' "$raw"
+}
+
+# 枚举候选进程 PID；测试替换该边界注入确定的进程集合。
+carrier_process_pids() {
+    local path
+    for path in /proc/[0-9]*; do printf '%s\n' "${path##*/}"; done
+}
+
+# 私有 daemon 终止边界：登记进程不再是原进程，且 socket、data-root、exec-root 同时消失，
+# 才能承认本轮 Docker 对象随存储一并移除；任一项无法确认都不算零。
+carrier_daemon_retired() {
+    local start
+    if carrier_process_alive "$CS_DOCKERD_PID"; then
+        start=$(carrier_proc_starttime "$CS_DOCKERD_PID") || return 1
+        [[ $start != "$CS_DOCKERD_START" ]] || return 1
+    fi
+    [[ ! -e $CS_SOCKET_REALPATH && ! -L $CS_SOCKET_REALPATH ]] || return 1
+    [[ ! -e $CS_DATA_ROOT && ! -e $CS_EXEC_ROOT ]] || return 1
+}
+
+# 对绑定的私有 daemon 重新枚举本轮标签对象并输出残留类别数；
+# 回执只作一致性佐证，查询失败或身份不符不得解释为零。
+carrier_private_resources() {
+    local evidence=$2 receipt=$evidence/control/private-residual.tsv
+    local kind ids daemon failed=0 count=0
+    for kind in container network volume; do
+        if ! ids=$(carrier_private_query "$CS_ENDPOINT" "$kind" "$CS_RUN_ID"); then
+            failed=1
+            continue
+        fi
+        [[ -z ${ids//[[:space:]]/} ]] || count=$((count + 1))
+    done
+    if (( failed )); then
+        carrier_daemon_retired || return 80
+    else
+        daemon=$(carrier_daemon_id "$CS_ENDPOINT") || return 80
+        [[ $daemon == "$CS_DAEMON_ID" ]] || return 80
+    fi
+    if [[ -e $receipt || -L $receipt ]]; then
+        cmp -s "$receipt" <(printf 'run_id\t%s\ncontainer\t0\nnetwork\t0\nvolume\t0\n' "$CS_RUN_ID") || return 80
+    fi
+    printf '%s\n' "$count"
+}
+
+# 统计本轮全部残留：固定路径、状态目录意外项、两个登记进程、命令行归属本轮的进程，
+# 以及私有 daemon 的实时枚举结果。任一边界无法确认即返回 80，外层写入 unknown。
+carrier_residual_count() {
+    local state=$1 evidence=$2 state_dir run_dir entry entries path pid expected start command pids
+    local private rc=0 count=0
+    local -A counted=()
+    carrier_state_load "$state" || return 80
+    state_dir=$(dirname "$state"); run_dir=$(dirname "$CS_EXEC_ROOT")
+    [[ $CS_RUN_ID =~ ^[A-Za-z0-9-]{1,10}$ ]] || return 80
+    [[ $state_dir == "$(carrier_state_root)/$CS_RUN_ID" && $CS_DATA_ROOT == "$state_dir/docker-data" ]] || return 80
+    [[ $CS_EXEC_ROOT == "$(carrier_runtime_root)/$CS_RUN_ID/docker-exec" ]] || return 80
+    [[ $run_dir == "$(carrier_runtime_root)/$CS_RUN_ID" && $CS_SOCKET_REALPATH == "$run_dir/docker.sock" ]] || return 80
+    [[ $evidence == "$state_dir/evidence" ]] || return 80
+    [[ -d $state_dir && ! -L $state_dir && -d $evidence && ! -L $evidence ]] || return 80
+    for path in "$CS_SOCKET_REALPATH" "$run_dir" "$CS_DATA_ROOT" "$CS_EXEC_ROOT"; do
+        if [[ -e $path || -L $path ]]; then count=$((count + 1)); fi
+    done
+    entries=$(find "$state_dir" -mindepth 1 -maxdepth 1 -print) || return 80
+    while IFS= read -r entry; do
+        [[ -n $entry ]] || continue
+        case "${entry##*/}" in
+            approval.tsv|state.tsv|daemon.json|docker-data|host-before|host-after|evidence) continue ;;
+        esac
+        count=$((count + 1))
+    done <<< "$entries"
+    for path in "$CS_HOLDER_PID:$CS_HOLDER_START" "$CS_DOCKERD_PID:$CS_DOCKERD_START"; do
+        pid=${path%%:*}; expected=${path#*:}
+        carrier_process_alive "$pid" || continue
+        start=$(carrier_proc_starttime "$pid") || return 80
+        [[ -n $start && $start == "$expected" ]] || return 80
+        counted[$pid]=1
+        count=$((count + 1))
+    done
+    pids=$(carrier_process_pids) || return 80
+    for pid in $pids; do
+        [[ -n $pid && $pid != "$$" && -z ${counted[$pid]:-} ]] || continue
+        command=$(carrier_process_cmdline "$pid") || rc=$?
+        if (( rc == 1 )); then rc=0; continue; fi
+        (( rc == 0 )) || return 80
+        [[ -n $command ]] || continue
+        if [[ $command == *"$run_dir"* || $command == *"$CS_DATA_ROOT"* || $command == *"gitdaemon-$CS_RUN_ID"* ]]; then
+            counted[$pid]=1
+            count=$((count + 1))
+        fi
+    done
+    private=$(carrier_private_resources "$state" "$evidence") || return 80
+    [[ $private =~ ^[0-9]+$ ]] || return 80
+    printf '%s\n' "$((count + private))"
+}
+
+carrier_write_final() {
+    local evidence=$1 primary=$2 cleanup=$3 inventory=$4 compared=$5 state=${6:-} residual=unknown host=FAIL carrier_status=$3 count
+    local status=$evidence/control/carrier-final.tsv guard=$evidence/guard-final.tsv
+    [[ -d $evidence && ! -L $evidence ]] || return 2
+    rm -f -- "$evidence/control/mapping-full-summary.tsv" "$evidence/control/mapping-full-finalized.tsv" || return 2
+    if (( cleanup == 0 && inventory == 0 )) && [[ -n $state ]]; then
+        count=$(carrier_residual_count "$state" "$evidence") && residual=$count
+    fi
+    if (( cleanup == 0 && inventory != 0 )); then carrier_status=$inventory; fi
+    if (( cleanup == 0 && inventory == 0 && compared == 0 )); then host=PASS; fi
+    [[ -d $evidence/control && ! -L $evidence/control ]] || return 2
+    printf 'carrier_cleanup_exit\t%s\ncarrier_residual_count\t%s\nhost_unchanged\t%s\n' "$carrier_status" "$residual" "$host" > "$status.tmp" || return 2
+    mv -- "$status.tmp" "$status" || return 2
+    (( primary == 0 && cleanup == 0 && inventory == 0 && compared == 0 )) && [[ $residual == 0 ]] || return 1
+    [[ -f $guard && ! -L $guard ]] || return 1
+    carrier_finalize "$evidence/control" "$guard" "$status"
+}
+
+carrier_finalize() {
+    source "$(dirname "${BASH_SOURCE[0]}")/docker-mapping-assertions.sh" || return 2
+    mapping_finalize "$@"
 }
 
 # 在已验证的 holder 内复用统一资源账本执行真实精确清理。
@@ -466,25 +603,50 @@ carrier_internal_cleanup() {
     resource_docker() { validation_docker "$@"; }
     RESOURCE_LEDGER_DIR=$evidence/control/resources RESOURCE_RUN=$CS_RUN_ID
     resource_cleanup "$RESOURCE_LEDGER_DIR" || return 2
+    local kind ids receipt=$evidence/control/private-residual.tsv
+    printf 'run_id\t%s\n' "$CS_RUN_ID" > "$receipt.tmp" || return 2
+    for kind in container network volume; do
+        ids=$(resource_enumerate "$kind" "$CS_RUN_ID") || return 2
+        [[ -z ${ids//[[:space:]]/} ]] || return 2
+        printf '%s\t0\n' "$kind" >> "$receipt.tmp" || return 2
+    done
+    mv -- "$receipt.tmp" "$receipt" || return 2
+}
+
+carrier_private_query() {
+    local endpoint=$1 kind=$2 run=$3
+    case "$kind" in
+        container) command docker --host "$endpoint" ps -aq --filter "label=gitdaemon.run=$run" ;;
+        network|volume) command docker --host "$endpoint" "$kind" ls -q --filter "label=gitdaemon.run=$run" ;;
+        *) return 2 ;;
+    esac
 }
 
 # 在同一 holder namespace 中执行封闭清理入口。
 carrier_cleanup() {
-    local state=${1:-} evidence=${2:-} script state_dir run_dir
+    local state=${1:-} evidence=${2:-} script state_dir run_dir i kind ids
     [[ $# == 2 && $evidence == /* ]] || return 2
     carrier_holder_verify "$state" || return $?
+    [[ $evidence == "$(dirname "$state")/evidence" ]] || return 77
     script=$(readlink -f -- "${BASH_SOURCE[0]}") || return 77
     carrier_effect nsenter --target "$CS_HOLDER_PID" --net --mount -- bash "$script" internal-cleanup "$state" "$evidence" || return $?
     carrier_parse_exact "$evidence/guard-final.tsv" 'primary_exit cleanup_exit residual_count' 3 || return 2
-    local i
     for i in "${!CARRIER_PARSED_KEYS[@]}"; do
         case ${CARRIER_PARSED_KEYS[i]} in
             cleanup_exit|residual_count) [[ ${CARRIER_PARSED_VALUES[i]} == 0 ]] || return 2 ;;
         esac
     done
     state_dir=$(dirname "$state"); run_dir=$(dirname "$CS_EXEC_ROOT")
-    carrier_stop_process "$CS_DOCKERD_PID"
-    carrier_stop_process "$CS_HOLDER_PID"
+    [[ $state_dir == "$(carrier_state_root)/$CS_RUN_ID" && $run_dir == "$(carrier_runtime_root)/$CS_RUN_ID" ]] || return 77
+    for kind in container network volume; do
+        ids=$(carrier_private_query "$CS_ENDPOINT" "$kind" "$CS_RUN_ID") || return 80
+        [[ -z ${ids//[[:space:]]/} ]] || return 80
+    done
+    carrier_stop_process "$CS_DOCKERD_PID" || return 2
+    carrier_wait_process "$CS_DOCKERD_PID" || return 2
+    [[ $(carrier_proc_starttime "$CS_HOLDER_PID") == "$CS_HOLDER_START" ]] || return 77
+    carrier_stop_process "$CS_HOLDER_PID" || return 2
+    carrier_wait_process "$CS_HOLDER_PID" || return 2
     [[ ! -e $run_dir ]] || carrier_remove_tree "$run_dir" || return 2
     [[ ! -e $CS_DATA_ROOT ]] || carrier_remove_tree "$CS_DATA_ROOT" || return 2
 }
@@ -581,7 +743,8 @@ carrier_host_inventory_compare() {
     local state_dir=${1:-} before after name
     [[ $# == 1 ]] || return 2
     before=$state_dir/host-before; after=$state_dir/host-after
-    [[ -f $before/complete && -f $after/complete ]] || return 2
+    carrier_host_snapshot_complete "$before" && carrier_host_snapshot_complete "$after" || return 2
+    cmp -s "$before/identity.tsv" "$after/identity.tsv" || return 1
     cmp -s "$before/commands.tsv" "$after/commands.tsv" || return 1
     while IFS= read -r name; do
         cmp -s "$before/$name.argv" "$after/$name.argv" || return 1

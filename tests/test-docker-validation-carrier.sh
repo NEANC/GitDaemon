@@ -46,6 +46,7 @@ setup_boundaries() {
     carrier_proc_starttime() { if [[ $1 == 31337 ]]; then printf '888\n'; elif [[ $1 == 31338 ]]; then printf '889\n'; else return 1; fi; }
     carrier_socket_facts() { printf '9999 4242 0 10001 660 %s/run/contract/docker.sock\n' "$scratch"; }
     carrier_daemon_id() { printf 'daemon-contract-0001\n'; }
+    carrier_private_query() { [[ $1 == "unix://$scratch/run/contract/docker.sock" && $3 == contract ]]; }
     carrier_file_facts() { printf '0 %s\n' "$(stat -c '%a' "$1")"; }
     carrier_state_root() { printf '%s/state\n' "$scratch"; }
     carrier_runtime_root() { printf '%s/run\n' "$scratch"; }
@@ -165,20 +166,21 @@ case_cleanup_and_recover_are_identity_bound() {
     local scratch approval state manifest rc=0 digest
     scratch=$(new_scratch); setup_boundaries "$scratch"
     approval=$scratch/approval.tsv; write_approval "$approval" full none
-    state=$scratch/state.tsv; manifest=$scratch/manifest.tsv
+    state=$scratch/state/contract/state.tsv; manifest=$scratch/manifest.tsv
+    mkdir -p "$scratch/state/contract"
     carrier_test_state_write "$approval" "$state" "$manifest"
     carrier_current_namespace() { printf '4 3001 4 3002\n'; }
-    mkdir -p "$scratch/final" "$scratch/recovery" "$scratch/evidence"
-    : > "$scratch/evidence/recover.sh"
-    chmod 600 "$scratch/evidence/recover.sh"
-    digest=$(sha256sum "$scratch/evidence/recover.sh" | cut -d' ' -f1)
-    printf 'run_id\tcontract\nrecover_sha256\t%s\n' "$digest" > "$scratch/evidence/recovery-binding.tsv"
-    chmod 600 "$scratch/evidence/recovery-binding.tsv"
+    mkdir -p "$scratch/state/contract/evidence"
+    printf 'primary_exit\t0\ncleanup_exit\t0\nresidual_count\t0\n' > "$scratch/state/contract/evidence/guard-final.tsv"
+    : > "$scratch/state/contract/evidence/recover.sh"
+    chmod 600 "$scratch/state/contract/evidence/recover.sh"
+    digest=$(sha256sum "$scratch/state/contract/evidence/recover.sh" | cut -d' ' -f1)
+    printf 'run_id\tcontract\nrecover_sha256\t%s\n' "$digest" > "$scratch/state/contract/evidence/recovery-binding.tsv"
+    chmod 600 "$scratch/state/contract/evidence/recovery-binding.tsv"
     carrier_path_sha256() { sha256sum "$1" | cut -d' ' -f1; }
-    printf 'primary_exit\t0\ncleanup_exit\t0\nresidual_count\t0\n' > "$scratch/final/guard-final.tsv"
-    carrier_cleanup "$state" "$scratch/final" || return 1
-    carrier_recover "$state" "$scratch/evidence" --runner-stopped || return 1
-    rc=0; carrier_recover "$state" "$scratch/evidence" --unsafe || rc=$?
+    carrier_cleanup "$state" "$scratch/state/contract/evidence" || return 1
+    carrier_recover "$state" "$scratch/state/contract/evidence" --runner-stopped || return 1
+    rc=0; carrier_recover "$state" "$scratch/state/contract/evidence" --unsafe || rc=$?
     [[ $rc == 64 ]] || return 1
     grep -q '^nsenter --target 31337 --net --mount -- bash .*/docker-validation-carrier.sh internal-cleanup ' "$scratch/mutations" || return 1
     grep -q '^nsenter --target 31337 --net --mount -- bash .*/evidence/recover.sh --runner-stopped$' "$scratch/mutations" || return 1
@@ -770,6 +772,7 @@ case_host_inventory_normalizes_and_sorts_rules() {
     local scratch before after rc=0
     scratch=$(new_scratch); before=$scratch/state/host-before; after=$scratch/state/host-after
     mkdir -p "$before" "$after"; : > "$before/complete"; : > "$after/complete"
+    printf 'host\n' > "$before/identity.tsv"; cp "$before/identity.tsv" "$after/identity.tsv"
     printf 'iptables\n' > "$before/commands.tsv"; cp "$before/commands.tsv" "$after/commands.tsv"
     printf 'iptables-save \n' > "$before/iptables.argv"; cp "$before/iptables.argv" "$after/iptables.argv"
     printf '0\n' > "$before/iptables.exit"; cp "$before/iptables.exit" "$after/iptables.exit"
@@ -797,6 +800,7 @@ case_host_inventory_sorts_collections_and_preserves_inspect_structure() {
     [[ -f $scratch/snapshot/$first_name.stdout && -f $scratch/snapshot/$second_name.stdout ]] || return 1
     before=$scratch/state/host-before; after=$scratch/state/host-after
     mkdir -p "$before" "$after"; : > "$before/complete"; : > "$after/complete"
+    printf 'host\n' > "$before/identity.tsv"; cp "$before/identity.tsv" "$after/identity.tsv"
     printf 'containers\n%s\n' "$first_name" > "$before/commands.tsv"; cp "$before/commands.tsv" "$after/commands.tsv"
     for name in containers "$first_name"; do
         printf '%s argv\n' "$name" > "$before/$name.argv"; cp "$before/$name.argv" "$after/$name.argv"
@@ -812,6 +816,69 @@ case_host_inventory_sorts_collections_and_preserves_inspect_structure() {
     printf '  "Id": "one"\n{\n}\n' > "$after/$first_name.stdout"
     carrier_host_inventory_compare "$scratch/state" || rc=$?
     [[ $rc == 1 ]] || return 1
+    rm -rf "$scratch"
+}
+
+case_full_waits_for_cleanup_and_after_before_finalizing() {
+    local scratch approval state manifest evidence rc=0 calls
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/approval.tsv; write_approval "$approval" full none
+    state=$scratch/state.tsv; manifest=$scratch/manifest.tsv
+    carrier_test_state_write "$approval" "$state" "$manifest"
+    carrier_current_namespace() { printf '4 3001 4 3002\n'; }
+    evidence=$scratch/evidence
+    carrier_effect() { printf 'guard\n' >> "$scratch/order"; }
+    carrier_cleanup() { printf 'cleanup\n' >> "$scratch/order"; }
+    carrier_host_inventory() { printf 'after\n' >> "$scratch/order"; }
+    carrier_host_inventory_compare() { printf 'compare\n' >> "$scratch/order"; }
+    carrier_write_final() { printf 'final\n' >> "$scratch/order"; }
+    carrier_run "$state" "$manifest" "$scratch/attestation" "$scratch/profile" full "$evidence" '' || rc=$?
+    calls=$(cat "$scratch/order")
+    [[ $rc == 0 && $calls == $'guard\ncleanup\nafter\ncompare\nfinal' ]] || return 1
+    rm -rf "$scratch"
+}
+
+case_full_cleanup_failure_preserves_primary_and_blocks_final() {
+    local scratch approval state manifest rc=0
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/approval.tsv; write_approval "$approval" full none
+    state=$scratch/state.tsv; manifest=$scratch/manifest.tsv
+    carrier_test_state_write "$approval" "$state" "$manifest"
+    carrier_current_namespace() { printf '4 3001 4 3002\n'; }
+    carrier_effect() { return "${PRIMARY_EXIT:-0}"; }
+    carrier_cleanup() { printf 'cleanup\n' >> "$scratch/cleanup"; return 2; }
+    carrier_host_inventory() { printf 'after\n' >> "$scratch/order"; }
+    carrier_host_inventory_compare() { return 1; }
+    carrier_write_final() { return 1; }
+    carrier_run "$state" "$manifest" "$scratch/attestation" "$scratch/profile" full "$scratch/evidence" '' || rc=$?
+    [[ $rc == 2 && ! -e $scratch/order && -f $scratch/cleanup ]] || return 1
+    PRIMARY_EXIT=7
+    rc=0; carrier_run "$state" "$manifest" "$scratch/attestation" "$scratch/profile" full "$scratch/evidence" '' || rc=$?
+    unset PRIMARY_EXIT
+    [[ $rc == 7 && ! -e $scratch/order ]] || return 1
+    rm -rf "$scratch"
+}
+
+case_cleanup_waits_and_preserves_state_on_uncertainty() {
+    local scratch approval state manifest rc=0
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/approval.tsv; write_approval "$approval" full none
+    state=$scratch/state/contract/state.tsv; manifest=$scratch/manifest.tsv
+    mkdir -p "$scratch/state/contract/evidence"
+    carrier_test_state_write "$approval" "$state" "$manifest"
+    carrier_current_namespace() { printf '4 3001 4 3002\n'; }
+    printf 'primary_exit\t0\ncleanup_exit\t0\nresidual_count\t0\n' > "$scratch/state/contract/evidence/guard-final.tsv"
+    carrier_effect() { printf 'inner\n' >> "$scratch/order"; }
+    carrier_stop_process() { printf 'stop:%s\n' "$1" >> "$scratch/order"; }
+    carrier_wait_process() { printf 'wait:%s\n' "$1" >> "$scratch/order"; }
+    carrier_cleanup "$state" "$scratch/state/contract/evidence" || rc=$?
+    [[ $rc == 0 ]] || return 1
+    grep -Fqx 'stop:31338' "$scratch/order" || return 1
+    grep -Fqx 'stop:31337' "$scratch/order" || return 1
+    : > "$scratch/order"
+    carrier_effect() { return 80; }
+    rc=0; carrier_cleanup "$state" "$scratch/state/contract/evidence" || rc=$?
+    [[ $rc == 80 && ! -s $scratch/order ]] || return 1
     rm -rf "$scratch"
 }
 
@@ -886,6 +953,7 @@ case_full_failed_primary_stops_holder_and_preserves_exit() {
     carrier_wait_process() { printf 'wait:%s\n' "$1" >> "$scratch/order"; }
     carrier_host_inventory() { printf 'after\n' >> "$scratch/order"; }
     carrier_host_inventory_compare() { printf 'compare\n' >> "$scratch/order"; }
+    carrier_residual_count() { printf '0\n'; }
     carrier_run "$state" "$manifest" "$scratch/attestation" "$scratch/profile" full "$evidence" '' || rc=$?
     [[ $rc == 7 ]] || return 1
     [[ $(cat "$scratch/order") == $'guard\ninner\nstop:31338\nwait:31338\nstop:31337\nwait:31337\nafter\ncompare' ]] || return 1
@@ -896,12 +964,126 @@ case_full_failed_primary_stops_holder_and_preserves_exit() {
     rm -rf "$scratch"
 }
 
+case_cleanup_retains_holder_when_guard_retains_isolation() {
+    local scratch approval state manifest rc=0
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/approval.tsv; write_approval "$approval" full none
+    state=$scratch/state/contract/state.tsv; manifest=$scratch/manifest.tsv
+    mkdir -p "$scratch/state/contract/evidence"
+    carrier_test_state_write "$approval" "$state" "$manifest"
+    carrier_current_namespace() { printf '4 3001 4 3002\n'; }
+    printf 'primary_exit\t0\ncleanup_exit\t2\nresidual_count\tunknown\n' > "$scratch/state/contract/evidence/guard-final.tsv"
+    carrier_effect() { printf 'inner\n' >> "$scratch/order"; }
+    carrier_cleanup "$state" "$scratch/state/contract/evidence" || rc=$?
+    [[ $rc != 0 && $(cat "$scratch/order") == inner && -d $scratch/state/contract ]] || return 1
+    rm -rf "$scratch"
+}
+
+case_final_without_outer_query_does_not_claim_zero_residual() {
+    local scratch rc=0
+    scratch=$(new_scratch); mkdir -p "$scratch/evidence/control"
+    carrier_write_final "$scratch/evidence" 0 0 80 0 || rc=$?
+    [[ $rc != 0 ]] || return 1
+    grep -Fqx $'carrier_residual_count\tunknown' "$scratch/evidence/control/carrier-final.tsv" || return 1
+    rm -rf "$scratch"
+}
+
+case_full_host_difference_rejects_without_final() {
+    local scratch approval state manifest rc=0
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/approval.tsv; write_approval "$approval" full none
+    state=$scratch/state.tsv; manifest=$scratch/manifest.tsv
+    carrier_test_state_write "$approval" "$state" "$manifest"
+    carrier_current_namespace() { printf '4 3001 4 3002\n'; }
+    carrier_cleanup() { :; }
+    carrier_host_inventory() { :; }
+    carrier_host_inventory_compare() { return 1; }
+    carrier_write_final() { printf 'called\n' >> "$scratch/final"; return 1; }
+    carrier_run "$state" "$manifest" "$scratch/attestation" "$scratch/profile" full "$scratch/evidence" '' || rc=$?
+    [[ $rc == 1 && -f $scratch/final ]] || return 1
+    rm -rf "$scratch"
+}
+
+case_host_compare_rejects_incomplete_after() {
+    local scratch approval rc=0
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/approval.tsv; write_approval "$approval" full none
+    carrier_host_namespace() { printf '4 4001 4 4002\n'; }
+    carrier_host_inventory "$approval" "$scratch/state/contract" before || return 1
+    carrier_host_inventory "$approval" "$scratch/state/contract" after || return 1
+    : > "$scratch/state/contract/host-after/commands.tsv"
+    carrier_host_inventory_compare "$scratch/state/contract" || rc=$?
+    [[ $rc != 0 ]] || return 1
+    rm -rf "$scratch"
+}
+
+case_host_compare_rejects_identity_drift() {
+    local scratch approval rc=0
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/approval.tsv; write_approval "$approval" full none
+    carrier_host_namespace() { printf '4 4001 4 4002\n'; }
+    carrier_host_inventory "$approval" "$scratch/state/contract" before || return 1
+    carrier_host_inventory "$approval" "$scratch/state/contract" after || return 1
+    printf 'changed\n' >> "$scratch/state/contract/host-after/identity.tsv"
+    carrier_host_inventory_compare "$scratch/state/contract" || rc=$?
+    [[ $rc == 1 ]] || return 1
+    rm -rf "$scratch"
+}
+
+case_full_finalizer_failure_cannot_succeed() {
+    local scratch approval state manifest rc=0
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/approval.tsv; write_approval "$approval" full none
+    state=$scratch/state.tsv; manifest=$scratch/manifest.tsv
+    carrier_test_state_write "$approval" "$state" "$manifest"
+    carrier_current_namespace() { printf '4 3001 4 3002\n'; }
+    carrier_cleanup() { :; }
+    carrier_host_inventory() { :; }
+    carrier_host_inventory_compare() { :; }
+    carrier_write_final() { return 1; }
+    carrier_run "$state" "$manifest" "$scratch/attestation" "$scratch/profile" full "$scratch/evidence" '' || rc=$?
+    [[ $rc == 1 ]] || return 1
+    rm -rf "$scratch"
+}
+
+case_after_query_failure_records_raw_status() {
+    local scratch approval state manifest rc=0
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/approval.tsv; write_approval "$approval" full none
+    state=$scratch/state.tsv; manifest=$scratch/manifest.tsv
+    carrier_test_state_write "$approval" "$state" "$manifest"
+    carrier_current_namespace() { printf '4 3001 4 3002\n'; }
+    mkdir -p "$scratch/evidence/control"
+    carrier_cleanup() { :; }
+    carrier_host_inventory() { return 80; }
+    carrier_run "$state" "$manifest" "$scratch/attestation" "$scratch/profile" full "$scratch/evidence" '' || rc=$?
+    [[ $rc == 2 ]] || return 1
+    grep -Fqx $'carrier_cleanup_exit\t80' "$scratch/evidence/control/carrier-final.tsv" || return 1
+    grep -Fqx $'host_unchanged\tFAIL' "$scratch/evidence/control/carrier-final.tsv" || return 1
+    [[ ! -e $scratch/evidence/control/mapping-full-summary.tsv ]] || return 1
+    rm -rf "$scratch"
+}
+
+case_carrier_final_written_before_mapping_finalize() {
+    local scratch rc=0
+    scratch=$(new_scratch); mkdir -p "$scratch/evidence/control"
+    printf 'primary_exit\t0\ncleanup_exit\t0\nresidual_count\t0\n' > "$scratch/evidence/guard-final.tsv"
+    carrier_residual_count() { printf '0\n'; }
+    carrier_finalize() {
+        [[ $(cat "$scratch/evidence/control/carrier-final.tsv") == $'carrier_cleanup_exit\t0\ncarrier_residual_count\t0\nhost_unchanged\tPASS' ]] || return 1
+        printf 'finalized\n' > "$scratch/observed"
+    }
+    carrier_write_final "$scratch/evidence" 0 0 0 0 "$scratch/state.tsv" || rc=$?
+    [[ $rc == 0 && -f $scratch/observed ]] || return 1
+    rm -rf "$scratch"
+}
+
 failed=0
 rc=0
 ( case_full_failed_primary_stops_holder_and_preserves_exit ) || rc=$?
 printf '%s EXIT=%s\n' full_failed_primary_stops_holder_and_preserves_exit "$rc"
 [[ $rc == 0 ]] || failed=1
-for name in create_builds_bound_state create_rejects_frozen_input_hash_drift create_waits_for_dockerd_and_rolls_back_exactly create_grants_runner_traverse_without_write create_requires_complete_host_before create_rejects_missing_state_dir_before_side_effects create_requires_matching_host_before_identity create_failure_preserves_host_before run_enters_holder_with_real_guard_args run_requires_host_self_namespace run_uses_fixed_approval_copy run_validates_manifest_attestation_and_profile run_requires_fixed_evidence_root sequence_passes_approved_order_to_guard sequence_run_is_deferred_to_b cleanup_and_recover_are_identity_bound recover_binds_fixed_root_owner_digest_and_run guard_recovery_binding_closes_with_carrier_recover run_rejects_state_hash_drift verify_binds_holder_namespace_and_dockerd_paths approval_requires_exact_21_keys approval_mode_order_pair_is_closed approval_aligns_guard_identity_boundary approval_validates_every_field run_requires_exact_approved_mode_order run_binds_approval_through_state_and_manifest reject_host_namespace reject_reused_holder_pid reject_socket_replacement socket_permissions_reject_world_access independent_dockerd_paths mount_propagation_private host_inventory_uses_closed_readonly_argv host_inventory_requires_formal_state_root host_inventory_rejects_runner_and_foreign_namespace host_inventory_pins_host_identity host_inventory_uses_approved_identity host_inventory_has_no_business_delete_path host_inventory_writes_immutable_snapshot host_inventory_compares_every_command host_inventory_root_does_not_conflict_with_create host_inventory_rejects_overrides_and_pins_socket_daemon host_inventory_after_matches_before_identity host_inventory_requires_sha256_ids host_inventory_hashes_inspect_evidence_and_preserves_identity host_inventory_normalizes_and_sorts_rules host_inventory_sorts_collections_and_preserves_inspect_structure cleanup_rejects_missing_or_forged_guard_final_before_stopping_holder cleanup_accepts_failed_primary_with_known_clean_result; do
+for name in create_builds_bound_state create_rejects_frozen_input_hash_drift create_waits_for_dockerd_and_rolls_back_exactly create_grants_runner_traverse_without_write create_requires_complete_host_before create_rejects_missing_state_dir_before_side_effects create_requires_matching_host_before_identity create_failure_preserves_host_before run_enters_holder_with_real_guard_args run_requires_host_self_namespace run_uses_fixed_approval_copy run_validates_manifest_attestation_and_profile run_requires_fixed_evidence_root sequence_passes_approved_order_to_guard sequence_run_is_deferred_to_b cleanup_and_recover_are_identity_bound recover_binds_fixed_root_owner_digest_and_run guard_recovery_binding_closes_with_carrier_recover run_rejects_state_hash_drift verify_binds_holder_namespace_and_dockerd_paths approval_requires_exact_21_keys approval_mode_order_pair_is_closed approval_aligns_guard_identity_boundary approval_validates_every_field run_requires_exact_approved_mode_order run_binds_approval_through_state_and_manifest reject_host_namespace reject_reused_holder_pid reject_socket_replacement socket_permissions_reject_world_access independent_dockerd_paths mount_propagation_private host_inventory_uses_closed_readonly_argv host_inventory_requires_formal_state_root host_inventory_rejects_runner_and_foreign_namespace host_inventory_pins_host_identity host_inventory_uses_approved_identity host_inventory_has_no_business_delete_path host_inventory_writes_immutable_snapshot host_inventory_compares_every_command host_inventory_root_does_not_conflict_with_create host_inventory_rejects_overrides_and_pins_socket_daemon host_inventory_after_matches_before_identity host_inventory_requires_sha256_ids host_inventory_hashes_inspect_evidence_and_preserves_identity host_inventory_normalizes_and_sorts_rules host_inventory_sorts_collections_and_preserves_inspect_structure full_waits_for_cleanup_and_after_before_finalizing full_cleanup_failure_preserves_primary_and_blocks_final cleanup_waits_and_preserves_state_on_uncertainty cleanup_rejects_missing_or_forged_guard_final_before_stopping_holder cleanup_accepts_failed_primary_with_known_clean_result cleanup_retains_holder_when_guard_retains_isolation final_without_outer_query_does_not_claim_zero_residual full_host_difference_rejects_without_final host_compare_rejects_incomplete_after host_compare_rejects_identity_drift full_finalizer_failure_cannot_succeed after_query_failure_records_raw_status carrier_final_written_before_mapping_finalize; do
     rc=0
     ( "case_$name" ) || rc=$?
     printf '%s EXIT=%s\n' "$name" "$rc"
