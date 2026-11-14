@@ -170,12 +170,14 @@ contract_mapping_driver() {
 printf 'pid\t%s\nstart_ticks\t1\nboot_id\tboot\nmanifest_sha256\tdigest\n' "$BASHPID" > "$SCRATCH/evidence/control/runner-handshake.tsv"
 if [[ $MAPPING_SEND_READY == 1 ]]; then
     printf 'mapping-ready generation-1 %s %s nonce1\n' "$MAPPING_NETID" "$MAPPING_SHA" > "$SCRATCH/evidence/control/request-1"
-    for ((i = 0; i < 200; i++)); do
-        [[ ! -f $SCRATCH/evidence/control/ack-1 ]] || exit 0
-        sleep 0.05
-    done
-    exit 75
+else
+    printf 'mapping-snapshot generation-1 %s %s cross-network nonce1\n' "$MAPPING_NETID" "$MAPPING_SHA" > "$SCRATCH/evidence/control/request-1"
 fi
+for ((i = 0; i < 200; i++)); do
+    [[ ! -f $SCRATCH/evidence/control/ack-1 ]] || exit 0
+    sleep 0.05
+done
+exit 75
 RUNNER
     }
     setsid() { "$@"; }
@@ -203,8 +205,15 @@ mapping_requires_ready() {
         bash -c contract_mapping_driver > "$SCRATCH/out" 2>&1 || actual=$?
         if [[ $ready == 0 ]]; then
             printf 'NO_READY exit=%s\n' "$actual"
-            [[ $actual == 0 ]] || iteration_failed=1
+            [[ $actual == 65 ]] || { printf 'snapshot before READY was not rejected\n'; iteration_failed=1; }
+            [[ -f $SCRATCH/evidence/control/request-1 ]] &&
+                [[ $(cat "$SCRATCH/evidence/control/request-1") == "mapping-snapshot generation-1 $MAPPING_NETID $MAPPING_SHA cross-network nonce1" ]] || {
+                    printf 'snapshot request before READY missing\n'; iteration_failed=1;
+                }
             [[ ! -e $SCRATCH/evidence/control/ack-1 ]] || { printf 'ack created without READY\n'; iteration_failed=1; }
+            if grep -q -- '--comment mtest-' "$SCRATCH/rules" 2>/dev/null; then
+                printf 'mapping rules installed without READY\n'; iteration_failed=1
+            fi
         else
             printf 'WITH_READY exit=%s\n' "$actual"
             [[ $actual == 0 ]] || iteration_failed=1
