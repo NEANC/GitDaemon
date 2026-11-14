@@ -265,18 +265,40 @@ runner_prepares_before_ready() {
     RESOURCE_LEDGER_DIR=$control/resources
     mapping_profile_load "$profile" || return 1
     mapping_assets_prepare() { printf 'assets\n' >> "$log"; }
+    mapping_evidence_volume_prepare() { printf 'evidence-prepare\n' >> "$log"; }
+    mapping_evidence_volume_verify() { printf 'evidence-verify\n' >> "$log"; }
     mapping_network_create() { printf 'network\n' >> "$log"; MP_NETWORK_ID=net-1; }
     mapping_fixture_precheck() { printf 'inspect\n' >> "$log"; }
+    resource_crosscheck() { printf 'crosscheck\n' >> "$log"; }
+    mapping_fixture_docker() { [[ $1 == inspect ]]; }
+    resource_docker() { [[ $1 == network && $2 == inspect ]]; }
+    resource_create_register() {
+        [[ $1 == network && $2 == mapping && $3 == witness-network ]] || return 1
+        printf 'witness-network\n' >> "$log"
+        RESOURCE_CREATED_ID=witness-net-1
+    }
+    mapping_fixture_run() {
+        [[ $1 == mapping && $2 == witness ]] || return 1
+        printf 'witness\n' >> "$log"
+    }
+    mapping_fixture_wait() {
+        [[ $1 == gm-mtest-witness ]] || return 1
+        printf 'witness-wait\n' >> "$log"
+    }
     network_control() {
         printf '%s\n' "$*" >> "$log"
         MAPPING_ACK_GENERATION=generation-1
     }
     mapping_prepare "$profile" mapping-fallback product tools || return 1
     mapping_ready "$profile" net-1 generation-1 || return 1
-    [[ $(sed -n '1p' "$log") == assets ]] || return 1
-    [[ $(sed -n '2p' "$log") == network ]] || return 1
-    [[ $(sed -n '3p' "$log") == inspect ]] || return 1
-    [[ $(sed -n '4p' "$log") == 'mapping-ready '* ]] || return 1
+    local -a events
+    mapfile -t events < "$log"
+    [[ ${#events[@]} == 10 ]] || return 1
+    [[ ${events[0]} == assets && ${events[1]} == evidence-prepare && ${events[2]} == evidence-verify ]] || return 1
+    [[ ${events[3]} == network && ${events[4]} == inspect && ${events[5]} == crosscheck ]] || return 1
+    [[ ${events[6]} == witness-network && ${events[7]} == witness && ${events[8]} == witness-wait ]] || return 1
+    [[ ${events[9]} == "mapping-ready generation-1 net-1 $MP_PROFILE_SHA256" ]] || return 1
+    [[ $MAPPING_ACK_GENERATION == generation-1 ]] || return 1
 }
 
 networked_start_requires_generation_ack() {
