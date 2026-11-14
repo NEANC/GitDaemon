@@ -21,8 +21,12 @@ witness_counts_use_guard_nsenter() {
     grep -q 'nsenter -t.*-n iptables.*mapping-snapshot' "$HERE/docker-network-guard.sh"
 }
 
+# 核对 TCP DNS 由已登记工具共享产品 netns 发起，而非产品直接执行。
 tcp_dns_uses_registered_shared_netns() {
-    grep -q 'dns-tcp).*docker exec.*nslookup -tcp' "$HERE/docker-mapping-fixture.sh"
+    grep -Fq -- '--network "container:$product_id"' "$HERE/docker-mapping-fixture.sh" &&
+        grep -Fq 'resource_verify_object container "$tool" "$MPF_SCENARIO" tcp-dns' "$HERE/docker-mapping-fixture.sh" &&
+        grep -Fq 'TCP_DNS_SHARED_NETNS_TOOL=%s PRODUCT=%s NOT_PRODUCT_DIRECT_TCP=1' "$HERE/docker-mapping-fixture.sh" &&
+        grep -Fq 'argv=(exec "$tool" dig +time=1 +tries=1 +tcp "@$dest" "$MP_RUN_ID-$generation.invalid" A)' "$HERE/docker-mapping-fixture.sh"
 }
 
 paused_listener_fails_calibration() {
