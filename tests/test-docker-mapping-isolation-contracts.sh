@@ -21,12 +21,43 @@ witness_counts_use_guard_nsenter() {
     grep -q 'nsenter -t.*-n iptables.*mapping-snapshot' "$HERE/docker-network-guard.sh"
 }
 
-# 核对 TCP DNS 由已登记工具共享产品 netns 发起，而非产品直接执行。
 tcp_dns_uses_registered_shared_netns() {
-    grep -Fq -- '--network "container:$product_id"' "$HERE/docker-mapping-fixture.sh" &&
-        grep -Fq 'resource_verify_object container "$tool" "$MPF_SCENARIO" tcp-dns' "$HERE/docker-mapping-fixture.sh" &&
-        grep -Fq 'TCP_DNS_SHARED_NETNS_TOOL=%s PRODUCT=%s NOT_PRODUCT_DIRECT_TCP=1' "$HERE/docker-mapping-fixture.sh" &&
-        grep -Fq 'argv=(exec "$tool" dig +time=1 +tries=1 +tcp "@$dest" "$MP_RUN_ID-$generation.invalid" A)' "$HERE/docker-mapping-fixture.sh"
+    local fixture_dir fixture_product fixture_tool rc=0
+    fixture_dir=$(mktemp -d)
+    fixture_product=$(printf '%064d' 1)
+    fixture_tool=$(printf '%064d' 2)
+    MP_RUN_ID=mtest MP_NETWORK_NAME=gm-mtest-m-net MPF_SCENARIO=mapping-fallback MPF_TOOLS_IMAGE=tools
+    docker() { printf '%s\n' "$*" >> "$fixture_dir/direct-docker"; return 9; }
+    mapping_fixture_state_load() { return 0; }
+    resource_ledger_dir() { printf '%s\n' "$fixture_dir"; }
+    resource_crosscheck() { return 0; }
+    resource_verify_object() { printf '%s %s %s\n' "$1" "$2" "$4" >> "$fixture_dir/verified"; }
+    mapping_fixture_create() { printf '%s\n' "$*" >> "$fixture_dir/created"; printf '%s\n' "$fixture_tool"; }
+    resource_remove() { printf '%s %s\n' "$1" "$2" >> "$fixture_dir/removed"; }
+    mapping_fixture_docker() {
+        printf '%s\n' "$*" >> "$fixture_dir/docker"
+        case "$1" in
+            inspect)
+                case "$3" in
+                    '{{.Id}}') printf '%s\n' "$fixture_product" ;;
+                    '{{.HostConfig.NetworkMode}}|{{.State.Running}}') printf 'gm-mtest-m-net|true\n' ;;
+                    *) printf 'container:%s|10001:10001|true|tools|true|["ALL"]|["no-new-privileges"]\n' "$fixture_product" ;;
+                esac ;;
+            start) return 0 ;;
+            exec) printf ';; communications error to 172.30.244.53#53: timed out\n;; no servers could be reached\n'; return 9 ;;
+        esac
+    }
+    mapping_probe_egress "$fixture_product" gen1 dns-tcp > "$fixture_dir/output" || rc=$?
+    [[ $rc == 0 ]] &&
+        grep -Fq -- "--network container:$fixture_product" "$fixture_dir/created" &&
+        grep -Fqx "container $fixture_tool tcp-dns" "$fixture_dir/verified" &&
+        grep -Fqx "container $fixture_tool" "$fixture_dir/removed" &&
+        grep -Fqx "exec $fixture_tool dig +time=1 +tries=1 +tcp @172.30.244.53 mtest-gen1.invalid A" "$fixture_dir/docker" &&
+        [[ ! -e $fixture_dir/direct-docker ]] &&
+        ! grep -Fq "exec $fixture_product " "$fixture_dir/docker"
+    rc=$?
+    rm -rf "$fixture_dir"
+    [[ $rc == 0 ]]
 }
 
 paused_listener_fails_calibration() {
