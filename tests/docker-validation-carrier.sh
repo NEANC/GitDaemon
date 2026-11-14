@@ -492,16 +492,17 @@ carrier_process_in_holder_namespace() {
 }
 
 # 命令行按 token 边界归属本轮路径与 containerd 命名空间，禁止裸子串前缀碰撞；
-# 选项值 token（如 --exec-root=<run_dir>/...）取等号后段再按同一边界比较。
+# 原始 token 与等号后段各自按同一边界比较，任一侧命中即计入。
 carrier_command_matches_round() {
-    local command=$1 run_dir=$2 data_root=$3 run=$4 token value
+    local command=$1 run_dir=$2 data_root=$3 run=$4 token value candidate
     for token in $command; do
-        value=$token
-        if [[ $token == *=* ]]; then value=${token#*=}; fi
-        case "$value" in
-            "$run_dir"|"$run_dir"/*|"$data_root"|"$data_root"/*) return 0 ;;
-            "gitdaemon-$run"|"gitdaemon-$run"-*) return 0 ;;
-        esac
+        value=${token#*=}
+        for candidate in "$token" "$value"; do
+            case "$candidate" in
+                "$run_dir"|"$run_dir"/*|"$data_root"|"$data_root"/*) return 0 ;;
+                "gitdaemon-$run"|"gitdaemon-$run"-*) return 0 ;;
+            esac
+        done
     done
     return 1
 }
