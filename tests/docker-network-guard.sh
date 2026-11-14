@@ -91,7 +91,7 @@ guard_mapping_witness_install() {
 # 逐条登记已成功安装的规则，部分安装失败也能精确回滚。
 guard_rule() {
     local table=$1; shift
-    iptables -t "$table" "$@"
+    iptables -t "$table" "$@" || return 80
     OWN_RULES+=("$table|$*")
     printf '%s|%s\n' "$table" "$*" >> "$E/rules.owned"
     guard_signal_checkpoint
@@ -405,24 +405,24 @@ guard_mapping_rules() {
     [[ $bridge == "$MP_BRIDGE" ]] || return 1
     chain=M$MP_RUN_ID
     # 必要回复与精确允许：产品→U:443、产品→X:8443/8444、产品→D:53 U/TCP、代理→U:443。
-    guard_rule filter -A "$chain" -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j ACCEPT
-    guard_rule filter -A "$chain" -i "$bridge" -o "$bridge" -s "$MP_P/32" -d "$MP_U/32" -p tcp --dport 443 -j ACCEPT
-    guard_rule filter -A "$chain" -i "$bridge" -o "$bridge" -s "$MP_P/32" -d "$MP_X/32" -p tcp --dport 8443 -j ACCEPT
-    guard_rule filter -A "$chain" -i "$bridge" -o "$bridge" -s "$MP_P/32" -d "$MP_X/32" -p tcp --dport 8444 -j ACCEPT
-    guard_rule filter -A "$chain" -i "$bridge" -o "$bridge" -s "$MP_P/32" -d "$MP_D/32" -p udp --dport 53 -j ACCEPT
-    guard_rule filter -A "$chain" -i "$bridge" -o "$bridge" -s "$MP_P/32" -d "$MP_D/32" -p tcp --dport 53 -j ACCEPT
-    guard_rule filter -A "$chain" -i "$bridge" -o "$bridge" -s "$MP_X/32" -d "$MP_U/32" -p tcp --dport 443 -j ACCEPT
+    guard_rule filter -A "$chain" -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j ACCEPT || return 80
+    guard_rule filter -A "$chain" -i "$bridge" -o "$bridge" -s "$MP_P/32" -d "$MP_U/32" -p tcp --dport 443 -j ACCEPT || return 80
+    guard_rule filter -A "$chain" -i "$bridge" -o "$bridge" -s "$MP_P/32" -d "$MP_X/32" -p tcp --dport 8443 -j ACCEPT || return 80
+    guard_rule filter -A "$chain" -i "$bridge" -o "$bridge" -s "$MP_P/32" -d "$MP_X/32" -p tcp --dport 8444 -j ACCEPT || return 80
+    guard_rule filter -A "$chain" -i "$bridge" -o "$bridge" -s "$MP_P/32" -d "$MP_D/32" -p udp --dport 53 -j ACCEPT || return 80
+    guard_rule filter -A "$chain" -i "$bridge" -o "$bridge" -s "$MP_P/32" -d "$MP_D/32" -p tcp --dport 53 -j ACCEPT || return 80
+    guard_rule filter -A "$chain" -i "$bridge" -o "$bridge" -s "$MP_X/32" -d "$MP_U/32" -p tcp --dport 443 -j ACCEPT || return 80
     # 五类见证目标精确 DROP：源为 P、桥为 m$RUN，评论键与本轮 run 绑定。
     for key in $MAPPING_WITNESS_KEYS; do
         spec=$(mapping_witness_spec "$key") || return 1
         IFS=$'\t' read -r proto port dest <<< "$spec"
-        guard_rule raw -A "ME$MP_RUN_ID" -i "$bridge" -s "$MP_P/32" -d "$dest/32" -p "$proto" -m "$proto" --dport "$port" -m comment --comment "$MP_RUN_ID-$key" -j DROP
+        guard_rule raw -A "ME$MP_RUN_ID" -i "$bridge" -s "$MP_P/32" -d "$dest/32" -p "$proto" -m "$proto" --dport "$port" -m comment --comment "$MP_RUN_ID-$key" -j DROP || return 80
     done
-    guard_rule filter -A "$chain" -j DROP
+    guard_rule filter -A "$chain" -j DROP || return 80
     for parent in INPUT DOCKER-USER FORWARD; do
-        guard_rule filter -I "$parent" -i "$bridge" -j "$chain"
+        guard_rule filter -I "$parent" -i "$bridge" -j "$chain" || return 80
     done
-    guard_rule raw -I PREROUTING -i "$bridge" -j "ME$MP_RUN_ID"
+    guard_rule raw -I PREROUTING -i "$bridge" -j "ME$MP_RUN_ID" || return 80
     return 0
 }
 # 保存映射两端原始计数：发起端 iptables-save -c 与接收端见证链。
