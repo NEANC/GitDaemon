@@ -68,6 +68,11 @@ isolation_evidence_calibrates_before_product() (
 
 isolation_cases_reach_negative_runner() (
     local key rc=0
+    local GUARD_RUNNER_MANIFEST=$TEST_ROOT/manifest MAPPING_MANIFEST=$TEST_ROOT/manifest VE_RUN_ID=$IT_RUN_ID
+    printf 'manifest\n' > "$GUARD_RUNNER_MANIFEST"
+    sha256sum "$GUARD_RUNNER_MANIFEST" > "$IT_EVIDENCE_DIR/inputs.sha256"
+    sha256sum "$IT_EVIDENCE_DIR/inputs.sha256" | cut -d' ' -f1 > "$IT_EVIDENCE_DIR/inputs.sha256.digest"
+    mapping_scenario_input_facts() { printf '0 644\n'; }
     mapping_negative_run() {
         printf '%s\t%s\t%s\n' "$1" "${MAPPING_ASSERT_TARGET:-}" "$2" >> "$TEST_ROOT/negative-calls"
         return 80
@@ -82,6 +87,7 @@ isolation_cases_reach_negative_runner() (
         grep -Fqx "$(printf 'isolation\t%s\tfallback' "$key")" "$TEST_ROOT/negative-calls" || return 1
     done
     : > "$TEST_ROOT/negative-calls"
+    GUARD_RUNNER_MANIFEST=''
     check_mapping_negative '未实现 DNS' dns-false-green/fallback fallback
     [[ ! -s $TEST_ROOT/negative-calls && ${IT_SLOT_FAIL[dns_negatives]:-0} == 1 ]]
 )
