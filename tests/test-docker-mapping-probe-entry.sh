@@ -6,17 +6,27 @@ trap 'rm -rf "$WORK"' EXIT
 
 # 模拟 Docker 外部事实，所有对象只存于本例临时目录，不运行容器命令。
 probe_contract_docker() {
-    local kind='' action=${1:-} arg id role='' scenario='' run='' format='' network=''
+    local kind='' action=${1:-} arg id name role='' scenario='' run='' format='' network='' file object_kind=''
     printf '%s\n' "$*" >> "$CASE_DIR/docker.log"
     case "$action" in
         volume|network) kind=$action; shift; action=${1:-} ;;
     esac
     shift || return 98
     case "$action" in
+        ps|ls)
+            [[ $action == ps && -z $kind || $action == ls && -n $kind ]] || return 98
+            for file in "$CASE_DIR/objects"/*; do
+                [[ -f $file ]] || continue
+                [[ $(cut -f1 "$file") == mtest ]] || continue
+                object_kind=$(cut -f6 "$file")
+                [[ $object_kind == "${kind:-container}" ]] || continue
+                printf '%s\n' "${file##*/}"
+            done
+            ;;
         create)
             [[ ${CONTRACT_MODE:-} != prepare-fail ]] || return 42
             [[ -n $kind ]] || kind=container
-            id=${*: -1}
+            name=${*: -1}
             while (( $# )); do
                 arg=$1; shift
                 case "$arg" in
@@ -28,19 +38,32 @@ probe_contract_docker() {
                         esac
                         shift ;;
                     --network) network=$1; shift ;;
+                    --name) name=$1; shift ;;
                 esac
             done
+            id=$name
             [[ $kind != container ]] || id="container-$role"
-            printf '%s\t%s\t%s\t%s\n' "$run" "$scenario" "$role" "$network" > "$CASE_DIR/objects/$id"
+            [[ $kind != network || $name != gm-mtest-w-net ]] || id=$(printf '%s' "$name" | sha256sum | cut -d' ' -f1)
+            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$scenario" "$role" "$network" "$name" "$kind" > "$CASE_DIR/objects/$id"
             printf '%s\n' "$id"
             ;;
         inspect)
             if [[ ${1:-} == -f ]]; then format=$2; shift 2; fi
             id=$1
+            if [[ ! -f $CASE_DIR/objects/$id ]]; then
+                for file in "$CASE_DIR/objects"/*; do
+                    [[ -f $file && $(cut -f5 "$file") == "$id" ]] || continue
+                    id=${file##*/}
+                    break
+                done
+            fi
             [[ -f $CASE_DIR/objects/$id ]] || return 1
             case "$format" in
-                '{{.Id}}'|'{{.Name}}') printf '%s\n' "$id" ;;
+                '{{.Id}}') printf '%s\n' "$id" ;;
+                '{{.Name}}') name=$(cut -f5 "$CASE_DIR/objects/$id"); printf '%s\n' "${name:-$id}" ;;
                 *gitdaemon.run*) cut -f1-3 "$CASE_DIR/objects/$id" ;;
+                '{{.State.Running}}') printf 'true\n' ;;
+                '{{.CreatedAt}}|'*) printf 'created|local|/volumes/%s|labels\n' "$id" ;;
                 '{{json .Mounts}}') printf '[{"Destination":"/ev","RW":true}]\n' ;;
                 *) printf '{"id":"%s"}\n' "$id" ;;
             esac
@@ -52,7 +75,7 @@ probe_contract_docker() {
         start)
             id=${*: -1}
             network=$(cut -f4 "$CASE_DIR/objects/$id")
-            [[ $network == none ]] || { printf 'NETWORK_START\n' >> "$CASE_DIR/events"; return 98; }
+            [[ $network == none || $network == gm-mtest-w-net ]] || { printf 'NETWORK_START\n' >> "$CASE_DIR/events"; return 98; }
             case "$id" in
                 container-evidence-image-check) printf '10001:10001\n' ;;
                 container-evidence-verify) printf 'owner=10001:10001\nwrite=PASS\nfifo=PASS\n' ;;
