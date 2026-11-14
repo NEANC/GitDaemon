@@ -4,6 +4,7 @@
 CARRIER_APPROVAL_KEYS='schema_version run_id expires_at_epoch host_machine_id host_boot_id runner_user runner_uid runner_gid source_dir source_sha256 product_image_id tools_image_id product_archive product_archive_sha256 tools_archive tools_archive_sha256 mapping_profile_sha256 dockerd_sha256 storage_driver allowed_mode allowed_order'
 CARRIER_STATE_KEYS='schema_version run_id host_machine_id host_boot_id holder_pid holder_start_ticks netns_device netns_inode mntns_device mntns_inode dockerd_pid dockerd_start_ticks daemon_id docker_endpoint socket_realpath socket_device socket_inode socket_uid socket_gid data_root exec_root approval_sha256'
 CARRIER_MANIFEST_KEYS='schema_version profile run_id expires_at_epoch machine_id boot_id offline_attestation_sha256 runner_user runner_uid runner_gid source_dir source_sha256 runner_entry docker_endpoint daemon_id socket_realpath socket_device socket_inode socket_uid socket_gid product_image_id tools_image_id mapping_profile_sha256 holder_pid holder_start_ticks netns_device netns_inode mntns_device mntns_inode carrier_state_sha256'
+CARRIER_PRIVATE_RESIDUAL_KEYS='run_id daemon_id enumerated_at_epoch container network volume'
 CARRIER_ALLOWED_MODE=''
 CARRIER_ALLOWED_ORDER=''
 CARRIER_RUN_ID=''
@@ -29,6 +30,8 @@ carrier_host_boot_id() { tr -d '[:space:]' < /proc/sys/kernel/random/boot_id; }
 carrier_current_namespace() { stat -Lc '%d %i' /proc/self/ns/net; stat -Lc '%d %i' /proc/self/ns/mnt; }
 carrier_host_namespace() { stat -Lc '%d %i' /proc/1/ns/net; stat -Lc '%d %i' /proc/1/ns/mnt; }
 carrier_proc_starttime() { awk '{print $22}' "/proc/$1/stat" 2>/dev/null; }
+carrier_process_netns_inode() { stat -Lc '%i' "/proc/$1/ns/net" 2>/dev/null; }
+carrier_process_mntns_inode() { stat -Lc '%i' "/proc/$1/ns/mnt" 2>/dev/null; }
 carrier_socket_facts() { local real; real=$(readlink -f -- "$1") || return 1; stat -Lc "%d %i %u %g %a $real" "$real"; }
 carrier_daemon_id() { command docker --host "$1" info --format '{{.ID}}'; }
 carrier_effect() { "$@"; }
@@ -480,10 +483,85 @@ carrier_process_pids() {
     for path in /proc/[0-9]*; do printf '%s\n' "${path##*/}"; done
 }
 
-# 私有 daemon 终止边界：登记进程不再是原进程，且 socket、data-root、exec-root 同时消失，
-# 才能承认本轮 Docker 对象随存储一并移除；任一项无法确认都不算零。
-carrier_daemon_retired() {
-    local start
+# 进程是否位于 holder 的 net/mnt namespace，以 state 登记的 inode 为身份依据。
+carrier_process_in_holder_namespace() {
+    local net mnt
+    net=$(carrier_process_netns_inode "$1") || return 1
+    mnt=$(carrier_process_mntns_inode "$1") || return 1
+    [[ -n $net && -n $mnt && $net == "$CS_NET_INODE" && $mnt == "$CS_MNT_INODE" ]]
+}
+
+# 命令行按 token 边界归属本轮路径与 containerd 命名空间，禁止裸子串前缀碰撞。
+carrier_command_matches_round() {
+    local command=$1 run_dir=$2 data_root=$3 run=$4 token
+    for token in $command; do
+        case "$token" in
+            "$run_dir"|"$run_dir"/*|"$data_root"|"$data_root"/*) return 0 ;;
+            "gitdaemon-$run"|"gitdaemon-$run"-*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# 命令行是否为本轮 dockerd 派生的容器运行时进程。
+carrier_command_is_runtime_child() {
+    local token
+    for token in $1; do
+        case "${token##*/}" in
+            containerd|containerd-shim|containerd-shim-runc-v2) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# 枚举 holder namespace 内的 containerd/shim。
+carrier_round_helper_pids() {
+    local pid command rc pids
+    pids=$(carrier_process_pids) || return 2
+    for pid in $pids; do
+        [[ -n $pid && $pid != "$$" ]] || continue
+        carrier_process_in_holder_namespace "$pid" || continue
+        rc=0; command=$(carrier_process_cmdline "$pid") || rc=$?
+        (( rc == 1 )) && continue
+        (( rc == 0 )) || return 2
+        carrier_command_is_runtime_child "$command" || continue
+        printf '%s\n' "$pid"
+    done
+}
+
+# 停止并等待本轮 containerd/shim；超时仍未退出返回 80，由调用方计为残留。
+carrier_wait_round_helpers() {
+    local attempt pid pids
+    for ((attempt=0; attempt<CARRIER_DOCKERD_READY_ATTEMPTS; attempt++)); do
+        pids=$(carrier_round_helper_pids) || return 2
+        [[ -n $pids ]] || return 0
+        for pid in $pids; do carrier_stop_process "$pid" || return 2; done
+        carrier_sleep 0.1
+    done
+    return 80
+}
+
+# 校验清理阶段写下的零值核验记录：必须绑定当前 run、daemon 且三个类别均为零。
+carrier_private_record_valid() {
+    local receipt=$1 i key value time_seen=0
+    carrier_parse_exact "$receipt" "$CARRIER_PRIVATE_RESIDUAL_KEYS" 6 || return 1
+    for i in "${!CARRIER_PARSED_KEYS[@]}"; do
+        key=${CARRIER_PARSED_KEYS[i]}; value=${CARRIER_PARSED_VALUES[i]}
+        case "$key" in
+            run_id) [[ $value == "$CS_RUN_ID" ]] || return 1 ;;
+            daemon_id) [[ $value == "$CS_DAEMON_ID" ]] || return 1 ;;
+            enumerated_at_epoch) [[ $value =~ ^[0-9]{1,12}$ ]] || return 1; time_seen=1 ;;
+            container|network|volume) [[ $value == 0 ]] || return 1 ;;
+        esac
+    done
+    (( time_seen ))
+}
+
+# 实时查询不可用时只接受清理阶段记录，并要求固定路径与登记进程已拆除；
+# 记录缺失、漂移或拆除未完成都返回未知，不能由路径缺席单独解释为零。
+carrier_private_record_zero() {
+    local receipt=$1 start
+    carrier_private_record_valid "$receipt" || return 1
     if carrier_process_alive "$CS_DOCKERD_PID"; then
         start=$(carrier_proc_starttime "$CS_DOCKERD_PID") || return 1
         [[ $start != "$CS_DOCKERD_START" ]] || return 1
@@ -493,7 +571,7 @@ carrier_daemon_retired() {
 }
 
 # 对绑定的私有 daemon 重新枚举本轮标签对象并输出残留类别数；
-# 回执只作一致性佐证，查询失败或身份不符不得解释为零。
+# 零值必须由清理阶段核验记录支撑，查询失败或身份不符不得解释为零。
 carrier_private_resources() {
     local evidence=$2 receipt=$evidence/control/private-residual.tsv
     local kind ids daemon failed=0 count=0
@@ -505,19 +583,21 @@ carrier_private_resources() {
         [[ -z ${ids//[[:space:]]/} ]] || count=$((count + 1))
     done
     if (( failed )); then
-        carrier_daemon_retired || return 80
-    else
-        daemon=$(carrier_daemon_id "$CS_ENDPOINT") || return 80
-        [[ $daemon == "$CS_DAEMON_ID" ]] || return 80
+        carrier_private_record_zero "$receipt" || return 80
+        printf '0\n'
+        return 0
     fi
-    if [[ -e $receipt || -L $receipt ]]; then
-        cmp -s "$receipt" <(printf 'run_id\t%s\ncontainer\t0\nnetwork\t0\nvolume\t0\n' "$CS_RUN_ID") || return 80
+    daemon=$(carrier_daemon_id "$CS_ENDPOINT") || return 80
+    [[ $daemon == "$CS_DAEMON_ID" ]] || return 80
+    if (( count == 0 )); then
+        carrier_private_record_valid "$receipt" || return 80
     fi
     printf '%s\n' "$count"
 }
 
-# 统计本轮全部残留：固定路径、状态目录意外项、两个登记进程、命令行归属本轮的进程，
-# 以及私有 daemon 的实时枚举结果。任一边界无法确认即返回 80，外层写入 unknown。
+# 统计本轮全部残留：固定路径、状态目录意外项、两个登记进程、holder namespace 内的进程
+# 与按 token 边界归属本轮的进程，以及私有 daemon 的实时枚举或清理阶段核验记录。
+# 任一边界无法确认即返回 80，外层写入 unknown。
 carrier_residual_count() {
     local state=$1 evidence=$2 state_dir run_dir entry entries path pid expected start command pids
     local private rc=0 count=0
@@ -537,7 +617,8 @@ carrier_residual_count() {
     while IFS= read -r entry; do
         [[ -n $entry ]] || continue
         case "${entry##*/}" in
-            approval.tsv|state.tsv|daemon.json|docker-data|host-before|host-after|evidence) continue ;;
+            approval.tsv|state.tsv|state.tsv.tmp|daemon.json|docker-data|host-before|host-after|evidence) continue ;;
+            manifest.tsv|manifest|attestation|attestation.tsv|profile|profile.tsv) continue ;;
         esac
         count=$((count + 1))
     done <<< "$entries"
@@ -552,11 +633,16 @@ carrier_residual_count() {
     pids=$(carrier_process_pids) || return 80
     for pid in $pids; do
         [[ -n $pid && $pid != "$$" && -z ${counted[$pid]:-} ]] || continue
+        if carrier_process_in_holder_namespace "$pid"; then
+            counted[$pid]=1
+            count=$((count + 1))
+            continue
+        fi
         command=$(carrier_process_cmdline "$pid") || rc=$?
         if (( rc == 1 )); then rc=0; continue; fi
         (( rc == 0 )) || return 80
         [[ -n $command ]] || continue
-        if [[ $command == *"$run_dir"* || $command == *"$CS_DATA_ROOT"* || $command == *"gitdaemon-$CS_RUN_ID"* ]]; then
+        if carrier_command_matches_round "$command" "$run_dir" "$CS_DATA_ROOT" "$CS_RUN_ID"; then
             counted[$pid]=1
             count=$((count + 1))
         fi
@@ -603,14 +689,11 @@ carrier_internal_cleanup() {
     resource_docker() { validation_docker "$@"; }
     RESOURCE_LEDGER_DIR=$evidence/control/resources RESOURCE_RUN=$CS_RUN_ID
     resource_cleanup "$RESOURCE_LEDGER_DIR" || return 2
-    local kind ids receipt=$evidence/control/private-residual.tsv
-    printf 'run_id\t%s\n' "$CS_RUN_ID" > "$receipt.tmp" || return 2
+    local kind ids
     for kind in container network volume; do
         ids=$(resource_enumerate "$kind" "$CS_RUN_ID") || return 2
         [[ -z ${ids//[[:space:]]/} ]] || return 2
-        printf '%s\t0\n' "$kind" >> "$receipt.tmp" || return 2
     done
-    mv -- "$receipt.tmp" "$receipt" || return 2
 }
 
 carrier_private_query() {
@@ -622,9 +705,10 @@ carrier_private_query() {
     esac
 }
 
-# 在同一 holder namespace 中执行封闭清理入口。
+# 在同一 holder namespace 中执行封闭清理入口；资源清理成功后先在仍可查询的时刻
+# 重新枚举本轮私有对象，写入绑定 run、daemon 与枚举时间的核验记录，再拆除 daemon 与路径。
 carrier_cleanup() {
-    local state=${1:-} evidence=${2:-} script state_dir run_dir i kind ids
+    local state=${1:-} evidence=${2:-} script state_dir run_dir receipt daemon enumerated i kind ids
     [[ $# == 2 && $evidence == /* ]] || return 2
     carrier_holder_verify "$state" || return $?
     [[ $evidence == "$(dirname "$state")/evidence" ]] || return 77
@@ -642,8 +726,22 @@ carrier_cleanup() {
         ids=$(carrier_private_query "$CS_ENDPOINT" "$kind" "$CS_RUN_ID") || return 80
         [[ -z ${ids//[[:space:]]/} ]] || return 80
     done
+    daemon=$(carrier_daemon_id "$CS_ENDPOINT") || return 80
+    [[ $daemon == "$CS_DAEMON_ID" ]] || return 80
+    enumerated=$(carrier_now_epoch) || return 2
+    [[ $enumerated =~ ^[0-9]{1,12}$ ]] || return 2
+    receipt=$evidence/control/private-residual.tsv
+    [[ -d $evidence/control ]] || mkdir -p "$evidence/control" || return 2
+    {
+        printf 'run_id\t%s\n' "$CS_RUN_ID"
+        printf 'daemon_id\t%s\n' "$daemon"
+        printf 'enumerated_at_epoch\t%s\n' "$enumerated"
+        printf 'container\t0\nnetwork\t0\nvolume\t0\n'
+    } > "$receipt.tmp" || return 2
+    chmod 600 "$receipt.tmp" && mv -- "$receipt.tmp" "$receipt" || return 2
     carrier_stop_process "$CS_DOCKERD_PID" || return 2
     carrier_wait_process "$CS_DOCKERD_PID" || return 2
+    carrier_wait_round_helpers || return 2
     [[ $(carrier_proc_starttime "$CS_HOLDER_PID") == "$CS_HOLDER_START" ]] || return 77
     carrier_stop_process "$CS_HOLDER_PID" || return 2
     carrier_wait_process "$CS_HOLDER_PID" || return 2

@@ -979,6 +979,102 @@ case_cleanup_retains_holder_when_guard_retains_isolation() {
     rm -rf "$scratch"
 }
 
+# cleanup 必须停止并等待本轮 dockerd 派生的 containerd/shim，再继续停止 holder。
+case_cleanup_waits_for_round_containerd_helpers() {
+    local scratch approval state manifest rc=0 helper=4242
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/approval.tsv; write_approval "$approval" full none
+    state=$scratch/state/contract/state.tsv; manifest=$scratch/manifest.tsv
+    mkdir -p "$scratch/state/contract/evidence/control"
+    carrier_test_state_write "$approval" "$state" "$manifest"
+    carrier_current_namespace() { printf '4 3001 4 3002\n'; }
+    printf 'primary_exit\t0\ncleanup_exit\t0\nresidual_count\t0\n' > "$scratch/state/contract/evidence/guard-final.tsv"
+    chmod 600 "$scratch/state/contract/evidence/guard-final.tsv"
+    carrier_effect() { :; }
+    carrier_process_pids() { if [[ -n ${HELPER_PID:-} ]]; then printf '%s\n%s\n' "$$" "$HELPER_PID"; else printf '%s\n' "$$"; fi; }
+    carrier_process_netns_inode() { [[ $1 == "$HELPER_PID" ]] && printf '4001\n'; return 0; }
+    carrier_process_mntns_inode() { [[ $1 == "$HELPER_PID" ]] && printf '4002\n'; return 0; }
+    carrier_process_cmdline() { [[ $1 == "$HELPER_PID" ]] && printf '/usr/bin/containerd '; return 0; }
+    carrier_stop_process() { printf 'stop:%s\n' "$1" >> "$scratch/order"; [[ $1 != "$HELPER_PID" ]] || HELPER_PID=''; }
+    carrier_wait_process() { printf 'wait:%s\n' "$1" >> "$scratch/order"; }
+    HELPER_PID=$helper
+    carrier_cleanup "$state" "$scratch/state/contract/evidence" || rc=$?
+    [[ $rc == 0 ]] || { printf 'helper cleanup rc=%s\n' "$rc"; return 1; }
+    [[ $(cat "$scratch/order") == $'stop:31338\nwait:31338\nstop:4242\nstop:31337\nwait:31337' ]] || return 1
+    rm -rf "$scratch"
+}
+
+# 全链路非 Docker 成功用例：guard 0 → 真实 cleanup（含核验记录）→ after 盘点比较 → 发布。
+case_full_success_chain_publishes_bound_zero() {
+    local scratch approval state manifest evidence rc=0
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/state/contract/approval.tsv
+    state=$scratch/state/contract/state.tsv
+    manifest=$scratch/state/contract/manifest.tsv
+    evidence=$scratch/state/contract/evidence
+    mkdir -p "$scratch/state/contract" "$scratch/run/contract/docker-exec" \
+        "$scratch/state/contract/docker-data" "$evidence/control"
+    : > "$scratch/run/contract/docker.sock"
+    write_approval "$approval" full none
+    carrier_test_state_write "$approval" "$state" "$manifest"
+    carrier_current_namespace() { printf '4 3001 4 3002\n'; }
+    carrier_host_inventory "$approval" "$scratch/state/contract" before || return 1
+    carrier_process_alive() { return 1; }
+    carrier_process_pids() { printf '%s\n' "$$"; }
+    carrier_now_epoch() { printf '1700000000\n'; }
+    carrier_effect() {
+        if [[ $* == *' internal-cleanup '* ]]; then
+            mkdir -p "$evidence/control/resources"
+            return 0
+        fi
+        printf 'primary_exit\t0\ncleanup_exit\t0\nresidual_count\t0\n' > "$evidence/guard-final.tsv"
+        chmod 600 "$evidence/guard-final.tsv"
+        return 0
+    }
+    carrier_finalize() { printf 'published\n' > "$evidence/control/mapping-full-summary.tsv"; }
+    carrier_run "$state" "$manifest" "$scratch/attestation" "$scratch/profile" full "$evidence" '' || rc=$?
+    [[ $rc == 0 ]] || { printf 'full chain rc=%s\n' "$rc"; return 1; }
+    [[ -f $evidence/control/mapping-full-summary.tsv ]] || return 1
+    grep -Fqx $'carrier_cleanup_exit\t0' "$evidence/control/carrier-final.tsv" || return 1
+    grep -Fqx $'carrier_residual_count\t0' "$evidence/control/carrier-final.tsv" || return 1
+    grep -Fqx $'host_unchanged\tPASS' "$evidence/control/carrier-final.tsv" || return 1
+    grep -Fqx $'run_id\tcontract' "$evidence/control/private-residual.tsv" || return 1
+    grep -Fqx $'daemon_id\tdaemon-contract-0001' "$evidence/control/private-residual.tsv" || return 1
+    [[ ! -e $scratch/run/contract && ! -e $scratch/state/contract/docker-data ]] || return 1
+    rm -rf "$scratch"
+}
+
+# 全链路中私有端点查询失败：cleanup 非零、不发布汇总且残留保持 unknown。
+case_full_query_failure_chain_does_not_publish() {
+    local scratch approval state manifest evidence rc=0
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/state/contract/approval.tsv
+    state=$scratch/state/contract/state.tsv
+    manifest=$scratch/state/contract/manifest.tsv
+    evidence=$scratch/state/contract/evidence
+    mkdir -p "$scratch/state/contract" "$scratch/run/contract" "$evidence/control"
+    write_approval "$approval" full none
+    carrier_test_state_write "$approval" "$state" "$manifest"
+    carrier_current_namespace() { printf '4 3001 4 3002\n'; }
+    carrier_host_inventory "$approval" "$scratch/state/contract" before || return 1
+    carrier_process_alive() { return 1; }
+    carrier_process_pids() { printf '%s\n' "$$"; }
+    carrier_private_query() { [[ $2 == network ]] && return 2; return 0; }
+    carrier_effect() {
+        if [[ $* == *' internal-cleanup '* ]]; then return 0; fi
+        printf 'primary_exit\t0\ncleanup_exit\t0\nresidual_count\t0\n' > "$evidence/guard-final.tsv"
+        chmod 600 "$evidence/guard-final.tsv"
+        return 0
+    }
+    carrier_finalize() { printf 'published\n' > "$evidence/control/mapping-full-summary.tsv"; }
+    carrier_run "$state" "$manifest" "$scratch/attestation" "$scratch/profile" full "$evidence" '' || rc=$?
+    [[ $rc != 0 ]] || { printf 'query failure chain rc=%s\n' "$rc"; return 1; }
+    [[ ! -e $evidence/control/mapping-full-summary.tsv ]] || return 1
+    grep -Fqx $'carrier_residual_count\tunknown' "$evidence/control/carrier-final.tsv" || return 1
+    [[ -d $scratch/state/contract && ! -e $evidence/control/private-residual.tsv ]] || return 1
+    rm -rf "$scratch"
+}
+
 case_final_without_outer_query_does_not_claim_zero_residual() {
     local scratch rc=0
     scratch=$(new_scratch); mkdir -p "$scratch/evidence/control"
@@ -1083,7 +1179,7 @@ rc=0
 ( case_full_failed_primary_stops_holder_and_preserves_exit ) || rc=$?
 printf '%s EXIT=%s\n' full_failed_primary_stops_holder_and_preserves_exit "$rc"
 [[ $rc == 0 ]] || failed=1
-for name in create_builds_bound_state create_rejects_frozen_input_hash_drift create_waits_for_dockerd_and_rolls_back_exactly create_grants_runner_traverse_without_write create_requires_complete_host_before create_rejects_missing_state_dir_before_side_effects create_requires_matching_host_before_identity create_failure_preserves_host_before run_enters_holder_with_real_guard_args run_requires_host_self_namespace run_uses_fixed_approval_copy run_validates_manifest_attestation_and_profile run_requires_fixed_evidence_root sequence_passes_approved_order_to_guard sequence_run_is_deferred_to_b cleanup_and_recover_are_identity_bound recover_binds_fixed_root_owner_digest_and_run guard_recovery_binding_closes_with_carrier_recover run_rejects_state_hash_drift verify_binds_holder_namespace_and_dockerd_paths approval_requires_exact_21_keys approval_mode_order_pair_is_closed approval_aligns_guard_identity_boundary approval_validates_every_field run_requires_exact_approved_mode_order run_binds_approval_through_state_and_manifest reject_host_namespace reject_reused_holder_pid reject_socket_replacement socket_permissions_reject_world_access independent_dockerd_paths mount_propagation_private host_inventory_uses_closed_readonly_argv host_inventory_requires_formal_state_root host_inventory_rejects_runner_and_foreign_namespace host_inventory_pins_host_identity host_inventory_uses_approved_identity host_inventory_has_no_business_delete_path host_inventory_writes_immutable_snapshot host_inventory_compares_every_command host_inventory_root_does_not_conflict_with_create host_inventory_rejects_overrides_and_pins_socket_daemon host_inventory_after_matches_before_identity host_inventory_requires_sha256_ids host_inventory_hashes_inspect_evidence_and_preserves_identity host_inventory_normalizes_and_sorts_rules host_inventory_sorts_collections_and_preserves_inspect_structure full_waits_for_cleanup_and_after_before_finalizing full_cleanup_failure_preserves_primary_and_blocks_final cleanup_waits_and_preserves_state_on_uncertainty cleanup_rejects_missing_or_forged_guard_final_before_stopping_holder cleanup_accepts_failed_primary_with_known_clean_result cleanup_retains_holder_when_guard_retains_isolation final_without_outer_query_does_not_claim_zero_residual full_host_difference_rejects_without_final host_compare_rejects_incomplete_after host_compare_rejects_identity_drift full_finalizer_failure_cannot_succeed after_query_failure_records_raw_status carrier_final_written_before_mapping_finalize; do
+for name in create_builds_bound_state create_rejects_frozen_input_hash_drift create_waits_for_dockerd_and_rolls_back_exactly create_grants_runner_traverse_without_write create_requires_complete_host_before create_rejects_missing_state_dir_before_side_effects create_requires_matching_host_before_identity create_failure_preserves_host_before run_enters_holder_with_real_guard_args run_requires_host_self_namespace run_uses_fixed_approval_copy run_validates_manifest_attestation_and_profile run_requires_fixed_evidence_root sequence_passes_approved_order_to_guard sequence_run_is_deferred_to_b cleanup_and_recover_are_identity_bound recover_binds_fixed_root_owner_digest_and_run guard_recovery_binding_closes_with_carrier_recover run_rejects_state_hash_drift verify_binds_holder_namespace_and_dockerd_paths approval_requires_exact_21_keys approval_mode_order_pair_is_closed approval_aligns_guard_identity_boundary approval_validates_every_field run_requires_exact_approved_mode_order run_binds_approval_through_state_and_manifest reject_host_namespace reject_reused_holder_pid reject_socket_replacement socket_permissions_reject_world_access independent_dockerd_paths mount_propagation_private host_inventory_uses_closed_readonly_argv host_inventory_requires_formal_state_root host_inventory_rejects_runner_and_foreign_namespace host_inventory_pins_host_identity host_inventory_uses_approved_identity host_inventory_has_no_business_delete_path host_inventory_writes_immutable_snapshot host_inventory_compares_every_command host_inventory_root_does_not_conflict_with_create host_inventory_rejects_overrides_and_pins_socket_daemon host_inventory_after_matches_before_identity host_inventory_requires_sha256_ids host_inventory_hashes_inspect_evidence_and_preserves_identity host_inventory_normalizes_and_sorts_rules host_inventory_sorts_collections_and_preserves_inspect_structure full_waits_for_cleanup_and_after_before_finalizing full_cleanup_failure_preserves_primary_and_blocks_final cleanup_waits_and_preserves_state_on_uncertainty cleanup_rejects_missing_or_forged_guard_final_before_stopping_holder cleanup_accepts_failed_primary_with_known_clean_result cleanup_retains_holder_when_guard_retains_isolation cleanup_waits_for_round_containerd_helpers full_success_chain_publishes_bound_zero full_query_failure_chain_does_not_publish final_without_outer_query_does_not_claim_zero_residual full_host_difference_rejects_without_final host_compare_rejects_incomplete_after host_compare_rejects_identity_drift full_finalizer_failure_cannot_succeed after_query_failure_records_raw_status carrier_final_written_before_mapping_finalize; do
     rc=0
     ( "case_$name" ) || rc=$?
     printf '%s EXIT=%s\n' "$name" "$rc"
