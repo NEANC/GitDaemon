@@ -280,23 +280,25 @@ prepare_docker() {
         create)
             if [[ $kind == container && $role == evidence-init && ${PREP_FAIL:-} == evidence-init ]]; then return 1; fi
             if [[ $kind == container ]]; then
-                if [[ -z $name ]]; then name=$(printf '%064d' "$(($(cat "$PREP_DIR/sequence") + 1))"); fi
-                printf '%s\n' "$(($(cat "$PREP_DIR/sequence") + 1))" > "$PREP_DIR/sequence"
-                id=$name
+                i=$(($(cat "$PREP_DIR/sequence") + 1))
+                printf '%s\n' "$i" > "$PREP_DIR/sequence"
+                id=$(printf '%064x' "$i")
+                [[ -z $name ]] || printf '%s\n' "$id" > "$PREP_DIR/name-$name"
             else id=$last; fi
-            printf '%s\t%s\t%s\t%s\n' "$kind" "$run" "$scenario" "$role" > "$PREP_DIR/object-$id"
+            printf '%s\t%s\t%s\t%s\t%s\n' "$kind" "$run" "$scenario" "$role" "$name" > "$PREP_DIR/object-$id"
             printf '%s\n' "$id"
             return 0 ;;
         inspect)
+            if [[ -f $PREP_DIR/name-$last ]]; then last=$(cat "$PREP_DIR/name-$last"); fi
             record=$PREP_DIR/object-$last
             [[ -f $record ]] || return 1
-            IFS=$'\t' read -r kind run scenario role < "$record"
+            IFS=$'\t' read -r kind run scenario role name < "$record"
             case "$format" in
                 *'gitdaemon.run'*) printf '%s\t%s\t%s\n' "$run" "$scenario" "$role" ;;
                 *'CreatedAt'*) printf 'created|local|/volumes/%s|gitdaemon.run=%s,\n' "$last" "$run" ;;
                 *'json .Mounts'*) printf '[{"Destination":"/ev","RW":true}]\n' ;;
                 *'State.Running'*) printf 'true\n' ;;
-                *'Name'*) printf '%s\n' "$last" ;;
+                *'Name'*) printf '%s\n' "${name:-$last}" ;;
                 *'Id'*) printf '%s\n' "$last" ;;
                 *) printf '{"Id":"%s"}\n' "$last" ;;
             esac
@@ -309,14 +311,19 @@ prepare_docker() {
             done
             return 0 ;;
         rm)
+            if [[ -f $PREP_DIR/name-$last ]]; then last=$(cat "$PREP_DIR/name-$last"); fi
+            if [[ -f $PREP_DIR/object-$last ]]; then
+                IFS=$'\t' read -r kind run scenario role name < "$PREP_DIR/object-$last"
+                [[ -z $name ]] || rm -f "$PREP_DIR/name-$name"
+            fi
             rm -f "$PREP_DIR/object-$last"
             return 0 ;;
         start)
             [[ -f $PREP_DIR/object-$last ]] || return 1
             if [[ ${2:-} == -a ]]; then
                 case "$(cat "$PREP_DIR/object-$last")" in
-                    *$'\tevidence-image-check') printf '10001:10001\n' ;;
-                    *$'\tevidence-verify') printf 'payload-append\nowner=10001:10001\nwrite=PASS\nfifo=PASS\n' ;;
+                    *$'\tevidence-image-check\t'*) printf '10001:10001\n' ;;
+                    *$'\tevidence-verify\t'*) printf 'payload-append\nowner=10001:10001\nwrite=PASS\nfifo=PASS\n' ;;
                 esac
             fi
             return 0 ;;
@@ -343,7 +350,7 @@ prepare_docker() {
 
 # 真实准备链完成后才发 READY；任一证据卷准备失败都不能进入握手。
 runner_prepares_before_ready() {
-    local profile=$WORK/profile/base.tsv control=$WORK/two-phase rc=0 net
+    local profile=$WORK/profile/base.tsv control=$WORK/two-phase rc=0 net witness_id
     PREP_DIR=$control IT_CONTROL_DIR=$control IT_EVIDENCE_DIR=$control/evidence
     RESOURCE_LEDGER_DIR=$control/resources MPF_SCENARIO=mapping-fallback MAPPING_ASSERT_GENERATION=generation-1
     mkdir -p "$control/evidence" "$control/assets"
@@ -360,9 +367,12 @@ runner_prepares_before_ready() {
     net=$(mapping_network_id_load) || return 1
     [[ -f $control/resources/ledger.tsv && -f $control/evidence/mapping-evidence-volume.txt ]] || return 1
     grep -q $'register\tvolume\tgm-mtest-mapping-evidence\t' "$control/resources/ledger.tsv" || return 1
-    grep -q $'register\tcontainer\tgm-mtest-witness\t' "$control/resources/ledger.tsv" || return 1
+    witness_id=$(awk -F '\t' '$2 == "register" && $3 == "container" && $7 == "witness" {print $4}' "$control/resources/ledger.tsv")
+    [[ $witness_id =~ ^[0-9a-f]{64}$ ]] || return 1
+    [[ $(prepare_docker inspect -f '{{.Id}}' gm-mtest-witness) == "$witness_id" ]] || return 1
+    [[ $(prepare_docker inspect -f '{{.Name}}' "$witness_id") == gm-mtest-witness ]] || return 1
     grep -q '^create .*gitdaemon.role=witness ' "$control/docker.calls" || return 1
-    grep -q '^start gm-mtest-witness$' "$control/docker.calls" || return 1
+    grep -q "^start $witness_id$" "$control/docker.calls" || return 1
     mapping_ready "$profile" "$net" generation-1 || return 1
     [[ $(cat "$control/ready.calls") == "mapping-ready generation-1 $net $MP_PROFILE_SHA256" ]] || return 1
     PREP_FAIL=evidence-init
