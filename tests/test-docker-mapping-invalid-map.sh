@@ -84,9 +84,19 @@ legacy_invalid_case() (
     dir=$WORK/benchmark-$kind
     write_evidence benchmark "$kind" 198.18.0.1
     sed -i "s/mapping-$kind-inv-benchmark/mapping-$kind-invalid-map/" "$dir/identity.tsv"
-    MAPPING_ASSERT_CASE=invalid-map
+    MAPPING_ASSERT_CASE=invalid-map MAPPING_ASSERT_GENERATION="gen-benchmark-$kind" MP_RUN_ID=run
     mapping_negative_rejected invalid-map "$kind" "$dir" || rc=$?
     [[ $rc == 0 && $MAPPING_ASSERT_JUDGE == 1 && $MAPPING_ASSERT_REJECT_LAYER == sync ]] || return 1
+    sed -i $'s/run_id\trun/run_id\tprevious-run/' "$dir/identity.tsv"
+    rc=0
+    mapping_negative_rejected invalid-map "$kind" "$dir" || rc=$?
+    [[ $rc == 80 ]] || return 1
+    sed -i $'s/run_id\tprevious-run/run_id\trun/' "$dir/identity.tsv"
+    sed -i "s/gen-benchmark-$kind/previous-generation/" "$dir/identity.tsv"
+    rc=0
+    mapping_negative_rejected invalid-map "$kind" "$dir" || rc=$?
+    [[ $rc == 80 ]] || return 1
+    sed -i "s/previous-generation/gen-benchmark-$kind/" "$dir/identity.tsv"
     printf '0\n' > "$dir/sync.exit"
     rc=0
     mapping_negative_rejected invalid-map "$kind" "$dir" || rc=$?

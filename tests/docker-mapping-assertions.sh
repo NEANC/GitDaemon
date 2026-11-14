@@ -1298,6 +1298,7 @@ mapping_negative_rejected() {
         invalid-map)
             mapping_assert_require_files "$dir" || return "$MAPPING_ASSERT_FIXTURE"
             mapping_assert_identity_load "$dir" || return "$MAPPING_ASSERT_FIXTURE"
+            [[ $MPA_GENERATION == "$MAPPING_ASSERT_GENERATION" && $MPA_RUN_ID == "$MP_RUN_ID" ]] || return 80
             [[ $MPA_SCENARIO == "mapping-$kind-invalid-map" ]] || return 1
             sync_exit=$(mapping_assert_uint_file "$dir/sync.exit") || return "$MAPPING_ASSERT_FIXTURE"
             (( sync_exit != 0 )) || return 1
