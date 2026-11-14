@@ -258,47 +258,126 @@ mapping_requires_ready() {
     return "$failed"
 }
 
+# Docker 替身只模拟对象与容器执行，所有卷、账本和启动编排仍走真实函数。
+prepare_docker() {
+    local kind=$1 op=$2 last=${!#} format='' name='' run='' scenario='' role='' id record key value i
+    local -a environment=()
+    local -a args=("$@")
+    printf '%s\n' "$*" >> "$PREP_DIR/docker.calls"
+    if [[ $kind == volume || $kind == network ]]; then shift; else kind=container; fi
+    op=$1
+    for ((i = 0; i < ${#args[@]}; i++)); do
+        case "${args[i]}" in
+            --name) name=${args[i+1]} ;;
+            gitdaemon.run=*) run=${args[i]#*=} ;;
+            gitdaemon.scenario=*) scenario=${args[i]#*=} ;;
+            gitdaemon.role=*) role=${args[i]#*=} ;;
+            -f) format=${args[i+1]} ;;
+            -e) environment+=("${args[i+1]}") ;;
+        esac
+    done
+    case "$op" in
+        create)
+            if [[ $kind == container && $role == evidence-init && ${PREP_FAIL:-} == evidence-init ]]; then return 1; fi
+            if [[ $kind == container ]]; then
+                if [[ -z $name ]]; then name=$(printf '%064d' "$(($(cat "$PREP_DIR/sequence") + 1))"); fi
+                printf '%s\n' "$(($(cat "$PREP_DIR/sequence") + 1))" > "$PREP_DIR/sequence"
+                id=$name
+            else id=$last; fi
+            printf '%s\t%s\t%s\t%s\n' "$kind" "$run" "$scenario" "$role" > "$PREP_DIR/object-$id"
+            printf '%s\n' "$id"
+            return 0 ;;
+        inspect)
+            record=$PREP_DIR/object-$last
+            [[ -f $record ]] || return 1
+            IFS=$'\t' read -r kind run scenario role < "$record"
+            case "$format" in
+                *'gitdaemon.run'*) printf '%s\t%s\t%s\n' "$run" "$scenario" "$role" ;;
+                *'CreatedAt'*) printf 'created|local|/volumes/%s|gitdaemon.run=%s,\n' "$last" "$run" ;;
+                *'json .Mounts'*) printf '[{"Destination":"/ev","RW":true}]\n' ;;
+                *'State.Running'*) printf 'true\n' ;;
+                *'Name'*) printf '%s\n' "$last" ;;
+                *'Id'*) printf '%s\n' "$last" ;;
+                *) printf '{"Id":"%s"}\n' "$last" ;;
+            esac
+            return 0 ;;
+        ls|ps)
+            for record in "$PREP_DIR"/object-*; do
+                [[ -f $record ]] || continue
+                IFS=$'\t' read -r key value scenario role < "$record"
+                if [[ $key == "$kind" ]]; then printf '%s\n' "${record##*/object-}"; fi
+            done
+            return 0 ;;
+        rm)
+            rm -f "$PREP_DIR/object-$last"
+            return 0 ;;
+        start)
+            [[ -f $PREP_DIR/object-$last ]] || return 1
+            if [[ ${2:-} == -a ]]; then
+                case "$(cat "$PREP_DIR/object-$last")" in
+                    *$'\tevidence-image-check') printf '10001:10001\n' ;;
+                    *$'\tevidence-verify') printf 'payload-append\nowner=10001:10001\nwrite=PASS\nfifo=PASS\n' ;;
+                esac
+            fi
+            return 0 ;;
+        run)
+            case "$*" in
+                *'--entrypoint cat'*) cat "$PREP_DIR/assets/$last" ;;
+                *'--entrypoint /bin/sh'*)
+                    if [[ $* == *'cat > '* ]]; then
+                        name=${last#*cat > \'}; name=${name%%\'*}
+                        if [[ $* == *mapping-ca* ]]; then
+                            mkdir -p "$PREP_DIR/ca" && cat > "$PREP_DIR/ca/$name"
+                        else
+                            mkdir -p "$PREP_DIR/assets/${name%/*}" && cat > "$PREP_DIR/assets/$name"
+                        fi
+                    elif [[ $* == *'MAPPING_ASSET_ROOT='* ]]; then
+                        env "${environment[@]}" MAPPING_ASSET_ROOT="$PREP_DIR/assets" sh -c "$last"
+                    fi ;;
+                *) return 1 ;;
+            esac
+            return $? ;;
+    esac
+    return 1
+}
+
+# 真实准备链完成后才发 READY；任一证据卷准备失败都不能进入握手。
 runner_prepares_before_ready() {
-    local profile=$WORK/profile/base.tsv control=$WORK/two-phase log=$WORK/two-phase.log
-    mkdir -p "$control"
-    IT_CONTROL_DIR=$control
-    RESOURCE_LEDGER_DIR=$control/resources
-    mapping_profile_load "$profile" || return 1
-    mapping_assets_prepare() { printf 'assets\n' >> "$log"; }
-    mapping_evidence_volume_prepare() { printf 'evidence-prepare\n' >> "$log"; }
-    mapping_evidence_volume_verify() { printf 'evidence-verify\n' >> "$log"; }
-    mapping_network_create() { printf 'network\n' >> "$log"; MP_NETWORK_ID=net-1; }
-    mapping_fixture_precheck() { printf 'inspect\n' >> "$log"; }
-    resource_crosscheck() { printf 'crosscheck\n' >> "$log"; }
-    mapping_fixture_docker() { [[ $1 == inspect ]]; }
-    resource_docker() { [[ $1 == network && $2 == inspect ]]; }
-    resource_create_register() {
-        [[ $1 == network && $2 == mapping && $3 == witness-network ]] || return 1
-        printf 'witness-network\n' >> "$log"
-        RESOURCE_CREATED_ID=witness-net-1
-    }
-    mapping_fixture_run() {
-        [[ $1 == mapping && $2 == witness ]] || return 1
-        printf 'witness\n' >> "$log"
-    }
-    mapping_fixture_wait() {
-        [[ $1 == gm-mtest-witness ]] || return 1
-        printf 'witness-wait\n' >> "$log"
-    }
+    local profile=$WORK/profile/base.tsv control=$WORK/two-phase rc=0 net
+    PREP_DIR=$control IT_CONTROL_DIR=$control IT_EVIDENCE_DIR=$control/evidence
+    RESOURCE_LEDGER_DIR=$control/resources MPF_SCENARIO=mapping-fallback MAPPING_ASSERT_GENERATION=generation-1
+    mkdir -p "$control/evidence" "$control/assets"
+    printf '0\n' > "$control/sequence"
+    mapping_fixture_docker() { prepare_docker "$@"; }
+    resource_docker() { prepare_docker "$@"; }
     network_control() {
-        printf '%s\n' "$*" >> "$log"
+        [[ -f $PREP_DIR/evidence/mapping-evidence-volume.txt ]] || return 65
+        resource_crosscheck "$PREP_DIR/resources" || return 65
+        printf '%s\n' "$*" >> "$PREP_DIR/ready.calls"
         MAPPING_ACK_GENERATION=generation-1
     }
     mapping_prepare "$profile" mapping-fallback product tools || return 1
-    mapping_ready "$profile" net-1 generation-1 || return 1
-    local -a events
-    mapfile -t events < "$log"
-    [[ ${#events[@]} == 10 ]] || return 1
-    [[ ${events[0]} == assets && ${events[1]} == evidence-prepare && ${events[2]} == evidence-verify ]] || return 1
-    [[ ${events[3]} == network && ${events[4]} == inspect && ${events[5]} == crosscheck ]] || return 1
-    [[ ${events[6]} == witness-network && ${events[7]} == witness && ${events[8]} == witness-wait ]] || return 1
-    [[ ${events[9]} == "mapping-ready generation-1 net-1 $MP_PROFILE_SHA256" ]] || return 1
-    [[ $MAPPING_ACK_GENERATION == generation-1 ]] || return 1
+    net=$(mapping_network_id_load) || return 1
+    [[ -f $control/resources/ledger.tsv && -f $control/evidence/mapping-evidence-volume.txt ]] || return 1
+    grep -q $'register\tvolume\tgm-mtest-mapping-evidence\t' "$control/resources/ledger.tsv" || return 1
+    grep -q $'register\tcontainer\tgm-mtest-witness\t' "$control/resources/ledger.tsv" || return 1
+    grep -q '^create .*gitdaemon.role=witness ' "$control/docker.calls" || return 1
+    grep -q '^start gm-mtest-witness$' "$control/docker.calls" || return 1
+    mapping_ready "$profile" "$net" generation-1 || return 1
+    [[ $(cat "$control/ready.calls") == "mapping-ready generation-1 $net $MP_PROFILE_SHA256" ]] || return 1
+    PREP_FAIL=evidence-init
+    IT_CONTROL_DIR=$WORK/prepare-failure RESOURCE_LEDGER_DIR=$WORK/prepare-failure/resources
+    IT_EVIDENCE_DIR=$WORK/prepare-failure/evidence PREP_DIR=$WORK/prepare-failure
+    mkdir -p "$PREP_DIR/evidence" "$PREP_DIR/assets"
+    printf '0\n' > "$PREP_DIR/sequence"
+    rc=0
+    if mapping_prepare "$profile" mapping-fallback product tools; then
+        mapping_ready "$profile" "$(mapping_network_id_load)" generation-1 || return 1
+    else
+        rc=$?
+    fi
+    [[ $rc == 80 && ! -e $PREP_DIR/ready.calls ]] || return 1
+    [[ ! -e $PREP_DIR/evidence/mapping-evidence-volume.txt ]] || return 1
 }
 
 networked_start_requires_generation_ack() {
