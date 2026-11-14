@@ -141,13 +141,11 @@ mapping_extra_attachment_rejected() {
     return "$failed"
 }
 
-# 映射模式专属驱动：替换宿主查询、Docker、iptables、su 与集合，只保留真实 guard 逻辑。
+# 映射模式专属驱动：替换宿主查询、Docker、iptables 与集合，保留真实降权与 guard 逻辑。
 contract_mapping_driver() {
     source "$HERE/docker-network-guard.sh"
     source "$HERE/docker-network-fixture.sh"
-    id() { if [[ $# == 1 ]]; then printf '0\n'; else printf '10001\n'; fi; }
     ip() { return 0; }
-    chown() { return 0; }
     iptables-save() { return 0; }
     iptables() { printf '%s\n' "$*" >> "$SCRATCH/rules"; }
     docker() {
@@ -167,30 +165,21 @@ contract_mapping_driver() {
     validation_environment_verify() { return 0; }
     validation_runner_verify() { return 0; }
     guard_mapping_witness_install() { return 0; }
-    guard_gm() { return 0; }
-    # 降权边界替身：模拟 runner 写入 PID，并按开关发送 READY 或 READY 前的 snapshot 请求。
-    su() {
-        printf 'pid\t%s\nstart_ticks\t1\nboot_id\tboot\nmanifest_sha256\tdigest\n' "$BASHPID" > "$SCRATCH/evidence/control/runner-handshake.tsv"
-        case "${MAPPING_SEND:-ready}" in
-            snapshot)
-                printf 'mapping-snapshot generation-1 %s %s nonce1\n' "$MAPPING_NETID" "$MAPPING_SHA" > "$SCRATCH/evidence/control/request-1"
-                ;;
-            ready)
-                [[ ${MAPPING_SEND_READY:-0} == 1 ]] || return 0
-                printf 'mapping-ready generation-1 %s %s nonce1\n' "$MAPPING_NETID" "$MAPPING_SHA" > "$SCRATCH/evidence/control/request-1"
-                ;;
-            *) return 0 ;;
-        esac
-        local i
-        for ((i = 0; i < 200; i++)); do
-            [[ ! -f $SCRATCH/evidence/control/ack-1 ]] || return 0
-            [[ ! -f $SCRATCH/evidence/control/stop ]] || return 75
-            sleep 0.05
-        done
-        return 75
+    guard_runner_command() {
+        cat <<'RUNNER'
+printf 'pid\t%s\nstart_ticks\t1\nboot_id\tboot\nmanifest_sha256\tdigest\n' "$BASHPID" > "$SCRATCH/evidence/control/runner-handshake.tsv"
+if [[ $MAPPING_SEND_READY == 1 ]]; then
+    printf 'mapping-ready generation-1 %s %s nonce1\n' "$MAPPING_NETID" "$MAPPING_SHA" > "$SCRATCH/evidence/control/request-1"
+    for ((i = 0; i < 200; i++)); do
+        [[ ! -f $SCRATCH/evidence/control/ack-1 ]] || exit 0
+        sleep 0.05
+    done
+    exit 75
+fi
+RUNNER
     }
     setsid() { "$@"; }
-    export -f docker su resource_docker
+    export -f docker resource_docker
     guard_main --run-id mtest --evidence-dir "$SCRATCH/evidence" \
         --source-dir "$(cd "$HERE/.." && pwd)" --runner-user gmtest --mode mapping-probe \
         --product-image product --tools-image tools --environment-manifest "$SCRATCH/env.tsv" \
@@ -199,10 +188,11 @@ contract_mapping_driver() {
 
 # 未 READY 时不得创建启动许可；READY 绑定档案哈希与 network ID 后才放行，且产品地址不被改写。
 mapping_requires_ready() {
-    local failed=0 ready actual iteration_failed
+    local failed=0 ready actual iteration_failed spec table chain created removed ack state
     for ready in 0 1; do
         SCRATCH=$(mktemp -d /home/gmtest/gm-mapping-ready.XXXXXXXX)
         iteration_failed=0
+        chmod 755 "$SCRATCH"
         profile_write "$SCRATCH/profile.tsv"
         MAPPING_SHA=$(sha256sum "$SCRATCH/profile.tsv" | cut -d' ' -f1)
         MAPPING_NETID=netid-abc
@@ -215,22 +205,26 @@ mapping_requires_ready() {
             printf 'NO_READY exit=%s\n' "$actual"
             [[ $actual == 0 ]] || iteration_failed=1
             [[ ! -e $SCRATCH/evidence/control/ack-1 ]] || { printf 'ack created without READY\n'; iteration_failed=1; }
-            if grep -q -- '--comment mtest-' "$SCRATCH/rules" 2>/dev/null; then printf 'rules installed without READY\n'; iteration_failed=1; fi
-            # READY 前只允许建空链并由清理撤销：断言无规则挂载且建链与撤链数量等价。
-            if grep -Eq -- '-(A|I) .*(MEmtest|Mtest|MRmtest)' "$SCRATCH/rules" 2>/dev/null; then
-                printf 'mapping rules referenced without READY\n'; iteration_failed=1
-            fi
-            local created removed
-            created=$(grep -c -- '-N ' "$SCRATCH/rules" 2>/dev/null || true)
-            removed=$(grep -c -- '-X ' "$SCRATCH/rules" 2>/dev/null || true)
-            [[ ${created:-0} == "${removed:-0}" ]] || { printf 'chains not reversed: created=%s removed=%s\n' "$created" "$removed"; iteration_failed=1; }
         else
             printf 'WITH_READY exit=%s\n' "$actual"
             [[ $actual == 0 ]] || iteration_failed=1
-            [[ -e $SCRATCH/evidence/control/ack-1 ]] || { printf 'ack missing after READY\n'; iteration_failed=1; }
+            ack=$SCRATCH/evidence/control/ack-1
+            [[ -f $ack && $(cat "$ack") == 'nonce1 generation-1' ]] || { printf 'ACK does not bind nonce and generation\n'; iteration_failed=1; }
+            state=$SCRATCH/evidence/control/generations/generation-1/mapping-network.tsv
+            [[ -f $state ]] && grep -Fxq $'generation\tgeneration-1' "$state" && grep -Fxq $'network_id\tnetid-abc' "$state" && grep -Fxq "$(printf 'profile_sha256\t%s' "$MAPPING_SHA")" "$state" || { printf 'network state binding missing\n'; iteration_failed=1; }
+            su -s /bin/bash gmtest -c 'test -r "$1" && test ! -w "$1" && test -r "$2" && test ! -w "$2"' bash "$ack" "$state" || { printf 'gmtest ACK/state permissions invalid\n'; iteration_failed=1; }
             grep -q -- '--comment mtest-dns-udp' "$SCRATCH/rules" || { printf 'mapping drop rules missing\n'; iteration_failed=1; }
             grep -q -- '-s 140.82.112.10/32 -d 140.82.112.11/32 -p tcp --dport 443' "$SCRATCH/rules" || { printf 'mapping accept rules missing\n'; iteration_failed=1; }
         fi
+        for spec in 'filter Mmtest' 'raw MEmtest' 'raw MRmtest'; do
+            read -r table chain <<< "$spec"
+            created=$(grep -Fxc -- "-t $table -N $chain" "$SCRATCH/rules" 2>/dev/null || true)
+            removed=$(grep -Fxc -- "-t $table -X $chain" "$SCRATCH/rules" 2>/dev/null || true)
+            [[ $created == 1 && $removed == 1 ]] || { printf 'chain lifecycle invalid: %s created=%s removed=%s\n' "$chain" "$created" "$removed"; iteration_failed=1; }
+            if [[ $ready == 0 ]] && grep -Eq -- "-t $table -(A|I) ($chain |.* -j $chain( |$))" "$SCRATCH/rules" 2>/dev/null; then
+                printf 'chain referenced before READY: %s\n' "$chain"; iteration_failed=1
+            fi
+        done
         if [[ $iteration_failed == 0 ]]; then
             rm -rf -- "$SCRATCH"
         else
