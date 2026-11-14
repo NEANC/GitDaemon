@@ -226,6 +226,75 @@ case_run_prefix_does_not_cross_count() {
     return "$result"
 }
 
+# 选项值形式 --exec-root=<run_dir>/... 同样归属本轮，不能因等号而漏计。
+case_option_value_round_path_is_counted() {
+    new_case || return 1
+    bash -c 'for i in {1..200}; do sleep 0.1; done' docker --exec-root="$dir/run/contract/docker-exec" >/dev/null 2>&1 &
+    ROUND_PID=$!
+    local attempt result=0 count rc=0
+    for ((attempt=0; attempt<100; attempt++)); do
+        if [[ -s /proc/$ROUND_PID/cmdline ]]; then break; fi
+        sleep 0.05
+    done
+    carrier_process_pids() { printf '%s\n%s\n' "$$" "$ROUND_PID"; }
+    carrier_process_netns_inode() { printf '9001\n'; }
+    carrier_process_mntns_inode() { printf '9002\n'; }
+    carrier_process_cmdline() { tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null; }
+    carrier_write_final "$evidence" 0 0 0 0 "$state" || rc=$?
+    [[ $rc != 0 ]] || result=1
+    count=$(carrier_residual_count "$state" "$evidence") || result=1
+    [[ $count == 1 ]] || { printf 'option value count=%s\n' "$count"; result=1; }
+    assert_status_field "$evidence/control/carrier-final.tsv" carrier_residual_count 1 || result=1
+    assert_blocked || result=1
+    kill -TERM "$ROUND_PID" 2>/dev/null || true
+    wait "$ROUND_PID" 2>/dev/null || true
+    ROUND_PID=''
+    return "$result"
+}
+
+# 选项值指向别的 run（a 与 ab）时不得计入本轮残留。
+case_option_value_other_run_is_not_counted() {
+    new_case a || return 1
+    bash -c 'for i in {1..200}; do sleep 0.1; done' docker --exec-root="$dir/run/ab/docker-exec" >/dev/null 2>&1 &
+    ROUND_PID=$!
+    local attempt result=0 count
+    for ((attempt=0; attempt<100; attempt++)); do
+        if [[ -s /proc/$ROUND_PID/cmdline ]]; then break; fi
+        sleep 0.05
+    done
+    carrier_process_pids() { printf '%s\n%s\n' "$$" "$ROUND_PID"; }
+    carrier_process_netns_inode() { printf '9001\n'; }
+    carrier_process_mntns_inode() { printf '9002\n'; }
+    carrier_process_cmdline() { tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null; }
+    count=$(carrier_residual_count "$state" "$evidence") || result=1
+    [[ $count == 0 ]] || { printf 'other run count=%s\n' "$count"; result=1; }
+    kill -TERM "$ROUND_PID" 2>/dev/null || true
+    wait "$ROUND_PID" 2>/dev/null || true
+    ROUND_PID=''
+    return "$result"
+}
+
+# 某个 kind 查询失败但其他 kind 已观察到非空对象：不得落入归零分支。
+case_partial_query_failure_keeps_observed_residue() {
+    new_case || return 1
+    carrier_private_query() {
+        case $2 in
+            container) printf 'object-1\n' ;;
+            network) return 2 ;;
+            volume) : ;;
+        esac
+    }
+    local rc=0 count=''
+    count=$(carrier_residual_count "$state" "$evidence") || rc=$?
+    if (( rc == 0 )); then
+        [[ $count =~ ^[0-9]+$ && $count != 0 ]] || { printf 'partial count=%s\n' "$count"; return 1; }
+    fi
+    rc=0
+    carrier_write_final "$evidence" 0 0 0 0 "$state" || rc=$?
+    [[ $rc != 0 ]] || return 1
+    assert_blocked
+}
+
 # socket、运行目录与 exec-root 任一残留都必须计入，而不是只看回执。
 case_socket_and_runtime_residue_are_counted() {
     new_case || return 1
@@ -354,7 +423,9 @@ for name in success_publishes_summary missing_receipt_is_unknown \
     same_round_object_blocks_summary live_daemon_query_failure_is_unknown \
     daemon_identity_mismatch_is_unknown receipt_conflict_is_unknown \
     round_process_residue_blocks_summary namespace_process_without_round_path_is_counted \
-    run_prefix_does_not_cross_count socket_and_runtime_residue_are_counted \
+    run_prefix_does_not_cross_count option_value_round_path_is_counted \
+    option_value_other_run_is_not_counted partial_query_failure_keeps_observed_residue \
+    socket_and_runtime_residue_are_counted \
     unexpected_state_entry_is_counted declared_state_inputs_are_not_residue \
     reused_pid_start_time_is_unknown retired_boundary_without_receipt_is_unknown \
     cleanup_failure_keeps_unknown cleanup_writes_bound_receipt_before_teardown; do

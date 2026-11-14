@@ -491,11 +491,14 @@ carrier_process_in_holder_namespace() {
     [[ -n $net && -n $mnt && $net == "$CS_NET_INODE" && $mnt == "$CS_MNT_INODE" ]]
 }
 
-# 命令行按 token 边界归属本轮路径与 containerd 命名空间，禁止裸子串前缀碰撞。
+# 命令行按 token 边界归属本轮路径与 containerd 命名空间，禁止裸子串前缀碰撞；
+# 选项值 token（如 --exec-root=<run_dir>/...）取等号后段再按同一边界比较。
 carrier_command_matches_round() {
-    local command=$1 run_dir=$2 data_root=$3 run=$4 token
+    local command=$1 run_dir=$2 data_root=$3 run=$4 token value
     for token in $command; do
-        case "$token" in
+        value=$token
+        if [[ $token == *=* ]]; then value=${token#*=}; fi
+        case "$value" in
             "$run_dir"|"$run_dir"/*|"$data_root"|"$data_root"/*) return 0 ;;
             "gitdaemon-$run"|"gitdaemon-$run"-*) return 0 ;;
         esac
@@ -571,7 +574,8 @@ carrier_private_record_zero() {
 }
 
 # 对绑定的私有 daemon 重新枚举本轮标签对象并输出残留类别数；
-# 零值必须由清理阶段核验记录支撑，查询失败或身份不符不得解释为零。
+# 任一类别已观察到非空即直接计为残留，零值必须由清理阶段核验记录支撑，
+# 查询失败且未观察到对象时不得解释为零。
 carrier_private_resources() {
     local evidence=$2 receipt=$evidence/control/private-residual.tsv
     local kind ids daemon failed=0 count=0
@@ -582,6 +586,10 @@ carrier_private_resources() {
         fi
         [[ -z ${ids//[[:space:]]/} ]] || count=$((count + 1))
     done
+    if (( count > 0 )); then
+        printf '%s\n' "$count"
+        return 0
+    fi
     if (( failed )); then
         carrier_private_record_zero "$receipt" || return 80
         printf '0\n'
