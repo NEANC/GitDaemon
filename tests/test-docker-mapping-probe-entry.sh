@@ -6,7 +6,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 # 模拟 Docker 外部事实，所有对象只存于本例临时目录，不运行容器命令。
 probe_contract_docker() {
-    local kind='' action=${1:-} arg id name role='' scenario='' run='' format='' network='' file object_kind=''
+    local kind='' action=${1:-} arg id name role='' scenario='' run='' format='' network='' file object_kind='' filter='' named=0
     printf '%s\n' "$*" >> "$CASE_DIR/docker.log"
     case "$action" in
         volume|network) kind=$action; shift; action=${1:-} ;;
@@ -15,9 +15,13 @@ probe_contract_docker() {
     case "$action" in
         ps|ls)
             [[ $action == ps && -z $kind || $action == ls && -n $kind ]] || return 98
+            [[ ${1:-} == -aq || ${1:-} == -q ]] || return 98
+            shift
+            [[ $# == 2 && $1 == --filter && $2 == label=gitdaemon.run=* && -n ${2#label=gitdaemon.run=} ]] || return 98
+            filter=${2#label=gitdaemon.run=}
             for file in "$CASE_DIR/objects"/*; do
                 [[ -f $file ]] || continue
-                [[ $(cut -f1 "$file") == mtest ]] || continue
+                [[ $(cut -f1 "$file") == "$filter" ]] || continue
                 object_kind=$(cut -f6 "$file")
                 [[ $object_kind == "${kind:-container}" ]] || continue
                 printf '%s\n' "${file##*/}"
@@ -38,12 +42,12 @@ probe_contract_docker() {
                         esac
                         shift ;;
                     --network) network=$1; shift ;;
-                    --name) name=$1; shift ;;
+                    --name) name=$1; named=1; shift ;;
                 esac
             done
+            [[ $kind != container || $named == 1 ]] || name="gm-$run-$role"
             id=$name
-            [[ $kind != container ]] || id="container-$role"
-            [[ $kind != network || $name != gm-mtest-w-net ]] || id=$(printf '%s' "$name" | sha256sum | cut -d' ' -f1)
+            [[ $kind == volume ]] || id=$(printf '%s' "$kind:$name" | sha256sum | cut -d' ' -f1)
             printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$scenario" "$role" "$network" "$name" "$kind" > "$CASE_DIR/objects/$id"
             printf '%s\n' "$id"
             ;;
@@ -76,9 +80,10 @@ probe_contract_docker() {
             id=${*: -1}
             network=$(cut -f4 "$CASE_DIR/objects/$id")
             [[ $network == none || $network == gm-mtest-w-net ]] || { printf 'NETWORK_START\n' >> "$CASE_DIR/events"; return 98; }
-            case "$id" in
-                container-evidence-image-check) printf '10001:10001\n' ;;
-                container-evidence-verify) printf 'owner=10001:10001\nwrite=PASS\nfifo=PASS\n' ;;
+            role=$(cut -f3 "$CASE_DIR/objects/$id")
+            case "$role" in
+                evidence-image-check) printf '10001:10001\n' ;;
+                evidence-verify) printf 'owner=10001:10001\nwrite=PASS\nfifo=PASS\n' ;;
             esac
             ;;
         rm) rm -f "$CASE_DIR/objects/${*: -1}" ;;
@@ -104,6 +109,47 @@ probe_contract_source() {
     fi
 }
 
+probe_docker_identity_case() {
+    local kind=$1 role=$2 name=$3 id resolved listed format
+    export CASE_DIR=$WORK/identity-$kind-$role
+    mkdir -p "$CASE_DIR/objects"
+    if [[ $kind == container ]]; then
+        id=$(probe_contract_docker create --name "$name" --label gitdaemon.run=mtest --label gitdaemon.scenario=mapping --label "gitdaemon.role=$role" --network none tools) || return 1
+        listed=$(probe_contract_docker ps -aq --filter label=gitdaemon.run=mtest) || return 1
+    else
+        id=$(probe_contract_docker "$kind" create --label gitdaemon.run=mtest --label gitdaemon.scenario=mapping --label "gitdaemon.role=$role" "$name") || return 1
+        listed=$(probe_contract_docker "$kind" ls -q --filter label=gitdaemon.run=mtest) || return 1
+    fi
+    if [[ $kind == volume ]]; then [[ $id == "$name" ]] || return 1
+    else [[ $id =~ ^[0-9a-f]{64}$ ]] || return 1
+    fi
+    [[ $listed == "$id" ]] || return 1
+    if [[ $kind == volume ]]; then format='{{.Name}}'; else format='{{.Id}}'; fi
+    resolved=$(probe_contract_docker inspect -f "$format" "$name") || return 1
+    [[ $resolved == "$id" ]] || return 1
+    resolved=$(probe_contract_docker inspect -f '{{.Name}}' "$id") || return 1
+    [[ $resolved == "$name" ]] || return 1
+    return 0
+}
+
+probe_docker_filter_case() {
+    local id foreign listed
+    export CASE_DIR=$WORK/filter
+    mkdir -p "$CASE_DIR/objects"
+    id=$(probe_contract_docker create --name gm-mtest-fixture --label gitdaemon.run=mtest --label gitdaemon.scenario=mapping --label gitdaemon.role=fixture --network none tools) || return 1
+    foreign=$(probe_contract_docker create --name gm-foreign-fixture --label gitdaemon.run=foreign --label gitdaemon.scenario=mapping --label gitdaemon.role=fixture --network none tools) || return 1
+    listed=$(probe_contract_docker ps -aq --filter label=gitdaemon.run=mtest) || return 1
+    [[ $listed == "$id" ]] || return 1
+    listed=$(probe_contract_docker ps -aq --filter label=gitdaemon.run=foreign) || return 1
+    [[ $listed == "$foreign" ]] || return 1
+    listed=$(probe_contract_docker ps -aq --filter label=gitdaemon.run=absent) || return 1
+    [[ -z $listed ]] || return 1
+    if probe_contract_docker ps -aq --filter label=gitdaemon.scenario=mapping >/dev/null; then return 1; fi
+    if probe_contract_docker ps -aq --filter name=gm-mtest-fixture >/dev/null; then return 1; fi
+    if probe_contract_docker ps -aq --filter label=gitdaemon.run=mtest --filter label=gitdaemon.run=foreign >/dev/null; then return 1; fi
+    return 0
+}
+
 # 使用真实 CLI 握手和控制请求，通过文件协议响应 nonce/generation，而非注入 ACK 变量。
 probe_entry_case() {
     local mode=$1 expected=$2 rc=0 pid request action generation network digest nonce i
@@ -125,7 +171,7 @@ probe_entry_case() {
             if [[ -s $request ]]; then
                 read -r action generation network digest nonce < "$request"
                 [[ $action == mapping-ready && $network =~ ^[0-9a-f]{64}$ ]] || exit 1
-                [[ $network == "$(awk -F '\t' '$2 == "register" && $3 == "network" && $6 == "mapping" && $7 == "network" {print $4}' "$CASE_DIR/control/resources/ledger.tsv")" ]] || exit 1
+                [[ $network == "$(awk -F '\t' '$2 == "register" && $3 == "network" && $6 == "mapping-probe" && $7 == "network" {print $4}' "$CASE_DIR/control/resources/ledger.tsv")" ]] || exit 1
                 [[ $digest == "$(sha256sum "$CASE_DIR/profile" | cut -d' ' -f1)" ]] || exit 1
                 [[ -s $CASE_DIR/control/resources/ledger.tsv ]] || exit 1
                 [[ -f $CASE_DIR/mapping-evidence-volume.txt ]] || exit 1
@@ -159,7 +205,7 @@ probe_entry_case() {
         prepare-fail) ! grep -q '^READY ' "$CASE_DIR/events" || return 1 ;;
     esac
     if [[ $mode == ready ]]; then
-        [[ $(grep -c '^start -a container-evidence-verify$' "$CASE_DIR/docker.log") == 1 ]] || return 1
+        [[ $(grep -Fc "start -a $(printf '%s' 'container:gm-mtest-evidence-verify' | sha256sum | cut -d' ' -f1)" "$CASE_DIR/docker.log") == 1 ]] || return 1
         [[ $(cat "$CASE_DIR/lifecycle") == $'prepare\nready\nactivate\nprobe' ]] || return 1
     elif [[ $mode == wrong-ack || $mode == control-fail ]]; then
         [[ $(cat "$CASE_DIR/lifecycle") == $'prepare\nready' ]] || return 1
@@ -202,6 +248,11 @@ esac' DEBUG
 BOUNDARY
 } > "$WORK/boundary.sh"
 failed=0
+for spec in container:evidence-verify:gm-mtest-evidence-verify network:witness-network:gm-mtest-w-net volume:assets:gm-mtest-mapping-assets; do
+    IFS=: read -r kind role name <<< "$spec"
+    ( probe_docker_identity_case "$kind" "$role" "$name" ) || { printf 'IDENTITY RED %s\n' "$spec"; failed=1; }
+done
+( probe_docker_filter_case ) || { printf 'FILTER RED\n'; failed=1; }
 for spec in ready:80 wrong-ack:65 control-fail:42 prepare-fail:80 auth-fail:77; do
     ( probe_entry_case "${spec%:*}" "${spec#*:}" ) || failed=1
 done
