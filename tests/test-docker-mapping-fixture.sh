@@ -199,7 +199,7 @@ contract_mapping_driver() {
 mapping_requires_ready() {
     local failed=0 ready actual
     for ready in 0 1; do
-        SCRATCH=$(mktemp -d)
+        SCRATCH=$(mktemp -d /var/lib/gm-mapping-ready.XXXXXXXX)
         profile_write "$SCRATCH/profile.tsv"
         MAPPING_SHA=$(sha256sum "$SCRATCH/profile.tsv" | cut -d' ' -f1)
         MAPPING_NETID=netid-abc
