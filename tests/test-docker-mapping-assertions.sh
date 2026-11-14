@@ -624,7 +624,7 @@ sa_negative_overrides() {
             ;;
         invalid-map)
             D_SYNC_EXIT=1
-            D_LOG=$'地址快照无效，忽略动态映射\n传输失败：直连系统 DNS；尝试下一路径\n同步失败：全部传输路径均不可用：gitdaemon/fixture\n'
+            D_LOG=$'地址快照无效，忽略动态映射\n传输失败：直连系统 DNS；尝试下一路径\nfatal: unable to access '\''https://github.com/gitdaemon/fixture.git/'\'': Could not resolve host: github.com\n同步失败：全部传输路径均不可用：gitdaemon/fixture\n'
             ;;
         dns-false-green)
             D_SYNC_EXIT=0

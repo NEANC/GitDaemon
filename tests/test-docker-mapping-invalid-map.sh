@@ -78,6 +78,38 @@ invalid_case() (
     [[ $rc == 0 && $MAPPING_ASSERT_JUDGE == 1 && $MAPPING_ASSERT_REJECT_LAYER == sync ]]
 )
 
+# 验证旧 invalid-map 场景只按负例证据判定同步拒绝。
+legacy_invalid_case() (
+    local kind=$1 dir rc=0
+    dir=$WORK/benchmark-$kind
+    write_evidence benchmark "$kind" 198.18.0.1
+    sed -i "s/mapping-$kind-inv-benchmark/mapping-$kind-invalid-map/" "$dir/identity.tsv"
+    MAPPING_ASSERT_CASE=invalid-map
+    mapping_negative_rejected invalid-map "$kind" "$dir" || rc=$?
+    [[ $rc == 0 && $MAPPING_ASSERT_JUDGE == 1 && $MAPPING_ASSERT_REJECT_LAYER == sync ]] || return 1
+    printf '0\n' > "$dir/sync.exit"
+    rc=0
+    mapping_negative_rejected invalid-map "$kind" "$dir" || rc=$?
+    [[ $rc == 1 ]] || return 1
+    printf '1\n' > "$dir/sync.exit"
+    printf '同步传输路径：直连加动态地址映射\n' >> "$dir/sync.log"
+    rc=0
+    mapping_negative_rejected invalid-map "$kind" "$dir" || rc=$?
+    [[ $rc == 1 ]] || return 1
+    write_evidence benchmark "$kind" 198.18.0.1
+    sed -i "s/mapping-$kind-inv-benchmark/mapping-$kind-invalid-map/" "$dir/identity.tsv"
+    printf 'Connection refused\n' > "$dir/sync.log"
+    rc=0
+    mapping_negative_rejected invalid-map "$kind" "$dir" || rc=$?
+    [[ $rc == 1 ]]
+)
+
+if [[ ${LEGACY_INVALID_MAP_ONLY:-no} == yes ]]; then
+    legacy_invalid_case fallback
+    legacy_invalid_case direct
+    exit 0
+fi
+
 producer_and_validator() (
     local category=$1 kind=$2 address=$3 dir=$WORK/producer-$1-$2 script rc=0
     mkdir -p "$dir"
@@ -116,6 +148,7 @@ for category in rfc1918 test-net benchmark; do
     case $category in rfc1918) address=10.0.0.1 ;; test-net) address=192.0.2.1 ;; benchmark) address=198.18.0.1 ;; esac
     for kind in fallback direct; do
         invalid_case "$category" "$kind" "$address" || failed=1
+        if [[ $category == benchmark ]]; then legacy_invalid_case "$kind" || failed=1; fi
         producer_and_validator "$category" "$kind" "$address" || failed=1
         dispatch "$category" "$kind" || failed=1
     done

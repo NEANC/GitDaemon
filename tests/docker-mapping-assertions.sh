@@ -1297,6 +1297,8 @@ mapping_negative_rejected() {
             ;;
         invalid-map)
             mapping_assert_require_files "$dir" || return "$MAPPING_ASSERT_FIXTURE"
+            mapping_assert_identity_load "$dir" || return "$MAPPING_ASSERT_FIXTURE"
+            [[ $MPA_SCENARIO == "mapping-$kind-invalid-map" ]] || return 1
             sync_exit=$(mapping_assert_uint_file "$dir/sync.exit") || return "$MAPPING_ASSERT_FIXTURE"
             (( sync_exit != 0 )) || return 1
             [[ -f $dir/control/snapshot.content && ! -L $dir/control/snapshot.content ]] || return "$MAPPING_ASSERT_FIXTURE"
@@ -1304,10 +1306,9 @@ mapping_negative_rejected() {
             [[ $snapshot == "$MAPPING_ASSERT_RESERVED_ADDR $MAPPING_UPSTREAM_HOST" ]] || return 1
             [[ -z $(mapping_assert_log_line "$dir/sync.log" "$MAPPING_ASSERT_MARK_MAPPING") ]] || return 1
             grep -Fq '地址快照无效，忽略动态映射' "$dir/sync.log" || return 1
-            judge=0
-            mapping_assert_result "$kind" "$dir" || judge=$?
-            [[ $judge == 1 && $MAPPING_ASSERT_REJECT_LAYER == sync ]] || return 1
-            MAPPING_ASSERT_JUDGE=$judge
+            grep -Fq '传输失败：直连系统 DNS' "$dir/sync.log" || return 1
+            grep -Fq "fatal: unable to access 'https://$MAPPING_UPSTREAM_HOST/$MAPPING_UPSTREAM_OWNER/$MAPPING_UPSTREAM_REPO.git/': Could not resolve host: $MAPPING_UPSTREAM_HOST" "$dir/sync.log" || return 1
+            MAPPING_ASSERT_JUDGE=1
             MAPPING_ASSERT_REJECT_LAYER=sync
             return 0
             ;;
