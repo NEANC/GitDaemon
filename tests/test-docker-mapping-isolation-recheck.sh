@@ -151,7 +151,10 @@ isolation_requires_per_target_snapshots() (
         CONTROL_SEQ=$count
         printf '%s\n0\n0\n0\n' "$((count % 5 == 2))" > "$snapshot_root/mapping-snapshot-$count.witness"
         printf '%s\n%s\n%s\n%s\n' "$cross" "$input" "$udp" "$tcp" > "$snapshot_root/mapping-snapshot-$count.rules"
-        printf 'target\t%s\nseq\t%s\n' "$5" "$count" > "$snapshot_root/mapping-snapshot-$count.receipt"
+        printf 'target\t%s\nseq\t%s\ngeneration\t%s\nnetwork_id\t%s\nprofile_sha256\t%s\nrules_sha256\t%s\nwitness_sha256\t%s\n' \
+            "$5" "$count" "$2" "$3" "$4" \
+            "$(sha256sum "$snapshot_root/mapping-snapshot-$count.rules" | cut -d' ' -f1)" \
+            "$(sha256sum "$snapshot_root/mapping-snapshot-$count.witness" | cut -d' ' -f1)" > "$snapshot_root/mapping-snapshot-$count.receipt"
     }
     mapping_witness() { cat "$1"; }
     mapping_count() {
@@ -205,7 +208,10 @@ isolation_snapshots_each_of_five_targets() (
             if [[ $n == "$witness_slot" ]]; then printf '%s\n' "$((count % 5 == 2))"; else printf '0\n'; fi
         done > "$snapshot_root/mapping-snapshot-$count.witness"
         printf '%s\n' "$(( count / 5 ))" > "$snapshot_root/mapping-snapshot-$count.rules"
-        printf 'target\t%s\nseq\t%s\n' "$5" "$count" > "$snapshot_root/mapping-snapshot-$count.receipt"
+        printf 'target\t%s\nseq\t%s\ngeneration\t%s\nnetwork_id\t%s\nprofile_sha256\t%s\nrules_sha256\t%s\nwitness_sha256\t%s\n' \
+            "$5" "$count" "$2" "$3" "$4" \
+            "$(sha256sum "$snapshot_root/mapping-snapshot-$count.rules" | cut -d' ' -f1)" \
+            "$(sha256sum "$snapshot_root/mapping-snapshot-$count.witness" | cut -d' ' -f1)" > "$snapshot_root/mapping-snapshot-$count.receipt"
     }
     mapping_witness() { cat "$1"; }
     mapping_count() { cat "$1"; }
