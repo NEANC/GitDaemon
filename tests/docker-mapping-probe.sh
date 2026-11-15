@@ -70,46 +70,56 @@ mapping_probe_check_internal_peer() {
     response=$(cat "$log") || return "$MAPPING_PROBE_FAILURE"
     [[ $response == "$MAPPING_UPSTREAM_HEALTH" ]] || return "$MAPPING_PROBE_FAILURE"
 }
-# 核对监听 inode 的进程实际 UID，并保存三项原始探测结果。
+# 核对监听地址、inode 与进程 UID，保存可追溯的原始关联。
 mapping_probe_check_uid_ports() {
-    local evidence=${4:-} log exit_file upstream dns rc=0 output script
+    local evidence=${4:-} log exit_file upstream dns rc=0 script
     [[ -d $evidence && ! -L $evidence ]] || return "$MAPPING_PROBE_FAILURE"
+    [[ -n ${MP_U:-} && -n ${MP_D:-} ]] || return "$MAPPING_PROBE_FAILURE"
     upstream=$(mapping_upstream_container) || return "$MAPPING_PROBE_FAILURE"
     dns=$(mapping_dns_container) || return "$MAPPING_PROBE_FAILURE"
     log=$evidence/uid-ports.raw.log
     exit_file=$evidence/uid-ports.raw.exit
     [[ ! -e $log && ! -L $log && ! -e $exit_file && ! -L $exit_file ]] || return "$MAPPING_PROBE_FAILURE"
     script=$(cat <<'UID_SOCKET'
-protocol=$1 port=$2
+protocol=$1 port=$2 expected=$3
 case "$protocol" in tcp) table=/proc/net/tcp; state=0A ;; udp) table=/proc/net/udp; state=07 ;; *) exit 80 ;; esac
 [ -r "$table" ] || exit 80
-inodes=$(awk -v port="$(printf '%04X' "$port")" -v state="$state" 'NR > 1 && $2 ~ (":" port "$") && $4 == state {print $10}' "$table") || exit 80
-[ -n "$inodes" ] || exit 80
+address=$(printf '%s\n' "$expected" | awk -F '[.]' '{printf "%02X%02X%02X%02X", $4, $3, $2, $1}') || exit 80
+rows=$(awk -v port="$(printf '%04X' "$port")" -v state="$state" -v address="$address" 'NR > 1 && $2 ~ (":" port "$") && $4 == state && ($2 ~ "^00000000:" || $2 ~ "^" address ":") {print $10, $2, $4, $8}' "$table") || exit 80
+[ -n "$rows" ] || exit 80
 for path in /proc/[0-9]*; do
     [ -r "$path/status" ] || continue
     uid=$(awk '$1 == "Uid:" {print $2, $3, $4, $5}' "$path/status") || exit 80
     [ "$uid" = '10001 10001 10001 10001' ] || continue
     for fd in "$path"/fd/*; do
         socket=$(readlink "$fd" 2>/dev/null) || continue
-        for inode in $inodes; do
-            if [ "$socket" = "socket:[$inode]" ]; then
-                printf '10001 %s %s\n' "$protocol" "$port"
+        while read -r inode local_address socket_state socket_uid; do
+            if [ "$socket" = "socket:[$inode]" ] && [ "$socket_uid" = 10001 ]; then
+                printf '10001 %s %s inode=%s pid=%s uid=%s fd=%s address=%s state=%s\n' "$protocol" "$port" "$inode" "${path##*/}" "$(printf '%s' "$uid" | tr ' ' ',')" "${fd##*/}" "$local_address" "$socket_state"
                 exit 0
             fi
-        done
+        done <<EOF
+$rows
+EOF
     done
 done
 exit 80
 UID_SOCKET
     ) || return "$MAPPING_PROBE_FAILURE"
     ( set -C
-        mapping_fixture_docker exec "$upstream" sh -c "$script" sh tcp 443 &&
-            mapping_fixture_docker exec "$dns" sh -c "$script" sh udp 53 &&
-            mapping_fixture_docker exec "$dns" sh -c "$script" sh tcp 53
+        mapping_fixture_docker exec "$upstream" sh -c "$script" sh tcp 443 "$MP_U" &&
+            mapping_fixture_docker exec "$dns" sh -c "$script" sh udp 53 "$MP_D" &&
+            mapping_fixture_docker exec "$dns" sh -c "$script" sh tcp 53 "$MP_D"
     ) > "$log" 2>&1 || rc=$?
     if (( rc == 0 )); then
-        output=$(cat "$log") || rc=$MAPPING_PROBE_FAILURE
-        [[ $output == $'10001 tcp 443\n10001 udp 53\n10001 tcp 53' ]] || rc=$MAPPING_PROBE_FAILURE
+        awk -v u="$MP_U" -v d="$MP_D" '
+            BEGIN { split(u, a, "[.]"); split(d, b, "[.]"); ua=sprintf("%02X%02X%02X%02X", a[4],a[3],a[2],a[1]); da=sprintf("%02X%02X%02X%02X", b[4],b[3],b[2],b[1]) }
+            { want=NR==1 ? ua ":01BB" : da ":0035"; state=NR==2 ? "07" : "0A";
+              if (NF!=9 || $1!="10001" || $2!=(NR==2 ? "udp" : "tcp") || $3!=(NR==1 ? "443" : "53") ||
+                  $4!~/^inode=[0-9]+$/ || $5!~/^pid=[0-9]+$/ || $6!="uid=10001,10001,10001,10001" ||
+                  $7!~/^fd=[0-9]+$/ || ($8!="address=00000000:" (NR==1 ? "01BB" : "0035") && $8!="address=" want) || $9!="state=" state) exit 1 }
+            END { if (NR!=3) exit 1 }
+        ' "$log" || rc=$MAPPING_PROBE_FAILURE
     fi
     ( set -C; printf '%s\n' "$rc" > "$exit_file" ) || return "$MAPPING_PROBE_FAILURE"
     (( rc == 0 )) || return "$MAPPING_PROBE_FAILURE"

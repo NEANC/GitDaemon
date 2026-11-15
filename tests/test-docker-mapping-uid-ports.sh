@@ -4,6 +4,8 @@ HERE=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 source "$HERE/docker-mapping-probe.sh"
+MP_U=140.82.112.11
+MP_D=140.82.112.13
 
 # 返回测试专用的上游容器名。
 mapping_upstream_container() { printf 'gm-mtest-upstream\n'; }
@@ -27,7 +29,9 @@ mapping_fixture_docker() {
 check_case() {
     local name=$1 expected=$2 rc=0
     export CASE_MODE=$name
-    UPSTREAM_RESULT='10001 tcp 443' DNS_RESULT='10001 udp 53' DNS_TCP_RESULT='10001 tcp 53'
+    UPSTREAM_RESULT='10001 tcp 443 inode=12345 pid=123 uid=10001,10001,10001,10001 fd=7 address=00000000:01BB state=0A'
+    DNS_RESULT='10001 udp 53 inode=23456 pid=234 uid=10001,10001,10001,10001 fd=8 address=00000000:0035 state=07'
+    DNS_TCP_RESULT='10001 tcp 53 inode=34567 pid=345 uid=10001,10001,10001,10001 fd=9 address=00000000:0035 state=0A'
     case "$name" in
         root-listener) UPSTREAM_RESULT='0 tcp 443' ;;
         wrong-port) DNS_TCP_RESULT='10001 tcp 5353' ;;
@@ -41,7 +45,7 @@ check_case() {
     printf '%s EXPECT=%s ACTUAL=%s\n' "$name" "$expected" "$rc"
     [[ $rc == "$expected" ]] || return 1
     if [[ $name == success ]]; then
-        [[ $(cat "$WORK/$name/uid-ports.raw.log") == $'10001 tcp 443\n10001 udp 53\n10001 tcp 53' ]] || { printf 'BAD_LOG=%q\n' "$(cat "$WORK/$name/uid-ports.raw.log")"; return 1; }
+        [[ $(cat "$WORK/$name/uid-ports.raw.log") == "$UPSTREAM_RESULT"$'\n'"$DNS_RESULT"$'\n'"$DNS_TCP_RESULT" ]] || { printf 'BAD_LOG=%q\n' "$(cat "$WORK/$name/uid-ports.raw.log")"; return 1; }
         [[ $(cat "$WORK/$name/uid-ports.raw.exit") == 0 ]] || { printf 'BAD_EXIT\n'; return 1; }
         [[ $(grep -c '^exec ' "$WORK/docker.calls") == 3 ]] || { printf 'BAD_CALLS=%s\n' "$(cat "$WORK/docker.calls")"; return 1; }
     elif [[ $name == preexisting-evidence ]]; then
