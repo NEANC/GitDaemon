@@ -63,9 +63,11 @@ done
 
 # 旧断言代次不得抢占当前网络/ACK；ACK 缺失则拒绝读取网络身份。
 ipam_generation_case() (
-    local mode=$1 expected=$2 rc=0 root
+    local mode=$1 expected=$2 rc=0 root network_read inspect_called
     root=$(mktemp -d)
     trap 'rm -rf "$root"' EXIT
+    network_read=$root/network-read
+    inspect_called=$root/inspect-called
     source "$HERE/docker-mapping-fixture.sh"
     IT_CONTROL_DIR=$root MAPPING_ASSERT_GENERATION=g-old MAPPING_GENERATION=g-current MAPPING_ACK_GENERATION=g-current
     MP_RUN_ID=contract MP_NETWORK_NAME=gm-contract-m-net MP_CIDR=172.30.240.0/24 MP_GATEWAY=172.30.240.1 MP_BRIDGE=mcontract
@@ -76,12 +78,29 @@ ipam_generation_case() (
     printf 'network_id\t%064d\n' 2 > "$root/generations/g-old/mapping-network.tsv"
     printf 'network_id\t%064d\n' 1 > "$root/generations/g-current/mapping-network.tsv"
     printf 'run_id\tcontract\nscenario\tmapping-probe\nproduct_image\tproduct\ntools_image\ttools\nupstream_ip\t172.30.240.11\n' > "$root/generations/g-current/mapping-fixture.tsv"
+    mapping_network_id_load() {
+        printf 'invoked\n' > "$network_read"
+        local file key value
+        file=$(mapping_network_state_file) || return 1
+        while IFS=$'\t' read -r key value; do
+            [[ $key == network_id && -n $value ]] || continue
+            printf '%s\n' "$value"
+            return 0
+        done < "$file"
+        return 1
+    }
     validation_docker() {
+        printf 'invoked\n' > "$inspect_called"
         [[ $1 == network && $2 == inspect && $5 == "$(printf '%064d' 1)" ]] || return 80
         printf '%064d|gm-contract-m-net|true|false|172.30.240.0/24|172.30.240.1|mcontract|contract|mapping-probe|network\n' 1
     }
     mapping_probe_check_ipam || rc=$?
-    [[ $rc == "$expected" ]]
+    [[ $rc == "$expected" ]] || return 1
+    if [[ $mode == current ]]; then
+        [[ -s $network_read && -s $inspect_called ]]
+    else
+        [[ ! -e $network_read && ! -e $inspect_called ]]
+    fi
 )
 for spec in current:0 stale-ack:80 no-ack:80; do
     ipam_generation_case "${spec%:*}" "${spec#*:}" || { printf 'FAIL ipam generation %s\n' "$spec"; failed=1; }
