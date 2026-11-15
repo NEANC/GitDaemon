@@ -1924,7 +1924,7 @@ mapping_rule_keys_exact
 mapping_counter_missing_or_duplicate_fails
 mapping_witness_pause_detected
 mapping_network_create_registers
-mapping_isolation_check_behavior
+mapping_isolation_behavior_contract
 mapping_run_id_binding
 mapping_snapshot_requires_ready'
 
@@ -1970,6 +1970,10 @@ evidence_volume_actual_write_required
 evidence_volume_wrong_owner_stops_start
 evidence_volume_readonly_stops_start
 evidence_helper_keeps_safe_options'
+
+mapping_isolation_behavior_contract() {
+    bash "$HERE/test-docker-mapping-isolation-behavior.sh"
+}
 
 case "${1:-all}" in
     network) TESTS=$MAPPING_NETWORK_TESTS ;;
