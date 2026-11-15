@@ -1930,10 +1930,24 @@ evidence_helper_keeps_safe_options() {
     return "$failed"
 }
 
+# 无验证包装器时不得回退调用 PATH 中的 Docker 命令。
+mapping_docker_without_validation_fails_closed() {
+    local fake=$WORK/fake-docker rc=0
+    mkdir -p "$fake"
+    printf '#!/bin/sh\nprintf called > "$MAPPING_DOCKER_CALLS"\n' > "$fake/docker"
+    chmod +x "$fake/docker"
+    (
+        unset -f validation_docker
+        PATH="$fake:$PATH" MAPPING_DOCKER_CALLS="$fake/calls" mapping_fixture_docker inspect missing
+    ) || rc=$?
+    [[ $rc == 77 && ! -e $fake/calls ]]
+}
+
 mkdir -p "$WORK/profile"
 profile_write "$WORK/profile/base.tsv"
 
 MAPPING_NETWORK_TESTS='mapping_prepare_evidence_scenario
+mapping_docker_without_validation_fails_closed
 mapping_profile_rejects_conflict
 mapping_extra_attachment_rejected
 mapping_requires_ready
@@ -2003,6 +2017,7 @@ mapping_isolation_behavior_contract() {
 
 case "${1:-all}" in
     evidence-scenario) TESTS=mapping_prepare_evidence_scenario ;;
+    docker-boundary) TESTS=mapping_docker_without_validation_fails_closed ;;
     network) TESTS=$MAPPING_NETWORK_TESTS ;;
     ready) TESTS=mapping_requires_ready ;;
     proxy-relay) TESTS=$MAPPING_PROXY_RELAY_TESTS ;;

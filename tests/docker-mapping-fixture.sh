@@ -1053,13 +1053,10 @@ mapping_fixture_run_id() {
     return 1
 }
 
-# Docker 外部边界：优先统一端点包装器，缺库时退回命令行。
+# Docker 外部边界：缺少受验证端点包装器时拒绝执行。
 mapping_fixture_docker() {
-    if declare -F validation_docker >/dev/null 2>&1; then
-        validation_docker "$@"
-        return $?
-    fi
-    command docker "$@"
+    declare -F validation_docker >/dev/null 2>&1 || return 77
+    validation_docker "$@"
 }
 
 # 资产卷与客户端 CA 卷名；客户端 CA 卷名固定，供产品 /ca 挂载核验。
