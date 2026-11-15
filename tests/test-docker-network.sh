@@ -73,7 +73,8 @@ contract_case() {
                 add) printf 'mutation\n' > "$SCRATCH/archive/injected.txt" ;;
             esac
             after=$(cd "$SCRATCH/archive" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
-            [[ $actual == 7 && $before == "$after" ]] || { printf 'archive source modified or guard failed: exit=%s evidence=%s\n' "$actual" "$SCRATCH"; return 1; }
+            [[ $actual == 7 ]] || { printf 'archive guard failed: exit=%s evidence=%s\n' "$actual" "$SCRATCH"; return 1; }
+            [[ $before == "$after" ]] || { printf 'archive source digest changed: evidence=%s\n' "$SCRATCH"; return 1; }
             grep -qx 'archived contract source' "$SCRATCH/evidence/git-state.txt" || return 1
             chmod -R u+w "$SCRATCH/archive"
             chmod -R u+w "$SCRATCH/source"
