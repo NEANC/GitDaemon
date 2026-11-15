@@ -68,6 +68,10 @@ contract_case() {
             export HERE WINDOW SCRATCH
             export -f contract_guard_driver
             bash -c contract_guard_driver > "$SCRATCH/output" 2>&1 || actual=$?
+            case "${ARCHIVE_MUTATION:-}" in
+                rewrite) printf 'mutation\n' >> "$SCRATCH/archive/Dockerfile" ;;
+                add) printf 'mutation\n' > "$SCRATCH/archive/injected.txt" ;;
+            esac
             after=$(cd "$SCRATCH/archive" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
             [[ $actual == 7 && $before == "$after" ]] || { printf 'archive source modified or guard failed: exit=%s evidence=%s\n' "$actual" "$SCRATCH"; return 1; }
             grep -qx 'archived contract source' "$SCRATCH/evidence/git-state.txt" || return 1
