@@ -231,6 +231,17 @@ docker --host unix://$scratch/run/contract/docker.sock image inspect --format {{
     rm -rf "$scratch"
 }
 
+case_archive_image_id_rejects_missing_config() {
+    local scratch archive image_id rc=0
+    scratch=$(new_scratch)
+    printf '[{"Config":"%s.json"}]\n' "${TEST_IMAGE#sha256:}" > "$scratch/manifest.json"
+    archive=$scratch/missing-config.tar
+    tar -cf "$archive" -C "$scratch" manifest.json || return 1
+    image_id=$(carrier_archive_image_id "$archive" 2>/dev/null) || rc=$?
+    [[ $rc != 0 && -z $image_id ]] || return 1
+    rm -rf "$scratch"
+}
+
 case_create_rejects_driver_or_image_drift_before_state() {
     local scratch approval state_dir rc kind
     for kind in driver short-id import; do
@@ -1341,6 +1352,10 @@ printf '%s EXIT=%s\n' create_rejects_archive_with_wrong_config_id "$rc"
 rc=0
 ( case_create_accepts_matching_archive_config_ids ) || rc=$?
 printf '%s EXIT=%s\n' create_accepts_matching_archive_config_ids "$rc"
+[[ $rc == 0 ]] || failed=1
+rc=0
+( case_archive_image_id_rejects_missing_config ) || rc=$?
+printf '%s EXIT=%s\n' archive_image_id_rejects_missing_config "$rc"
 [[ $rc == 0 ]] || failed=1
 rc=0
 ( case_full_failed_primary_stops_holder_and_preserves_exit ) || rc=$?
