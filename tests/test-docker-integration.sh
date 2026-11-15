@@ -1650,7 +1650,7 @@ integration_full_summary_write() {
             elif [[ $slot == dns_negatives && ${IT_SLOT_DONE[$slot]:-0} == 12 ||
                     $slot == tls_negatives && ${IT_SLOT_DONE[$slot]:-0} == 4 ||
                     $slot == isolation_negatives && ${IT_SLOT_DONE[$slot]:-0} == 5 ||
-                    $slot != *_negatives && ${IT_SLOT_DONE[$slot]:-0} -gt 0 ]]; then
+                    $slot != *_negatives && ${IT_SLOT_DONE[$slot]:-0} == 1 ]]; then
                 printf '%s\tPASS\n' "$slot"
             else
                 printf '%s\tMISSING\n' "$slot"

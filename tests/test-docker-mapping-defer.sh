@@ -119,6 +119,14 @@ full_summary_producer_contract() {
     [[ ! -e $TEST_ROOT/producer/mapping-full-summary.tsv ]] || { printf 'FAIL 集成提前生成最终汇总\n'; rc=1; }
     if mapping_full_accept "$file"; then printf 'FAIL 13 键业务汇总冒充最终通过\n'; rc=1; fi
     if ! integration_business_accept "$file"; then printf 'FAIL runner 拒绝完整业务摘要\n'; rc=1; fi
+    for k in mapping_fallback mapping_direct system_fallback system_direct; do
+        IT_SLOT_DONE[$k]=2
+        integration_full_summary_write "$file" || rc=1
+        grep -qx "${k}"$'\tMISSING' "$file" || { printf 'FAIL 重复正例 %s 未记 MISSING\n' "$k"; rc=1; }
+        if integration_business_accept "$file"; then printf 'FAIL 重复正例 %s 汇总被接受\n' "$k"; rc=1; fi
+        IT_SLOT_DONE[$k]=1
+    done
+    integration_full_summary_write "$file" || rc=1
     printf 'mapping_direct\tPASS\n' >> "$file"
     if integration_business_accept "$file"; then printf 'FAIL 重复业务键被接受\n'; rc=1; fi
     integration_full_summary_write "$file" || rc=1
