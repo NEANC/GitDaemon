@@ -6,6 +6,9 @@ source "$HERE/docker-validation-environment.sh"
 # 运行真实 guard 入口；仅替换授权宿主、Docker、su 与规则等外部边界。
 contract_guard_driver() {
     source "$HERE/docker-network-guard.sh"
+    if [[ ! -d $HERE/../.git ]]; then
+        printf 'archived contract source\n' > "$HERE/../input-git-state.txt"
+    fi
     id() { if [[ $# == 1 ]]; then printf '0\n'; else printf '10001\n'; fi; }
     ip() { [[ $* != '-4 addr show' ]] || printf 'inet 192.168.10.9/24\n'; return 0; }
     chown() { return 0; }
@@ -60,7 +63,7 @@ contract_case() {
             ;;
         subnet_conflict_preserves_existing)
             local WINDOW=conflict SCRATCH actual=0
-            SCRATCH=$(mktemp -d)
+            SCRATCH=$(mktemp -d "$HOME/gd-network-contract.XXXXXXXX")
             export HERE WINDOW SCRATCH
             export -f contract_guard_driver
             bash -c contract_guard_driver > "$SCRATCH/output" 2>&1 || actual=$?
@@ -75,7 +78,7 @@ contract_case() {
             ;;
         cleanup_preserves_primary_status)
             local WINDOW=cleanup7 SCRATCH actual=0
-            SCRATCH=$(mktemp -d)
+            SCRATCH=$(mktemp -d "$HOME/gd-network-contract.XXXXXXXX")
             export HERE WINDOW SCRATCH
             export -f contract_guard_driver
             bash -c contract_guard_driver > "$SCRATCH/output" 2>&1 || actual=$?
@@ -163,7 +166,7 @@ contract_case() {
             ;;
         independent_status_capture)
             local WINDOW=exit7 SCRATCH actual
-            SCRATCH=$(mktemp -d)
+            SCRATCH=$(mktemp -d "$HOME/gd-network-contract.XXXXXXXX")
             export HERE WINDOW SCRATCH
             export -f contract_guard_driver
             actual=0; bash -c contract_guard_driver > "$SCRATCH/output" 2>&1 || actual=$?
@@ -354,7 +357,7 @@ contract_case() {
             export HERE WINDOW SCRATCH
             export -f contract_guard_driver
             for WINDOW in chain rule spawn; do
-                SCRATCH=$(mktemp -d); actual=0
+                SCRATCH=$(mktemp -d "$HOME/gd-network-contract.XXXXXXXX"); actual=0
                 bash -c contract_guard_driver > "$SCRATCH/output" 2>&1 || actual=$?
                 installed=$(awk '$3=="-A" || $3=="-I" || $3=="-N" {n++} END {print n+0}' "$SCRATCH/rules")
                 deleted=$(awk '$3=="-D" || $3=="-X" {n++} END {print n+0}' "$SCRATCH/rules")
