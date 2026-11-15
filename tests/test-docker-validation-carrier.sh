@@ -6,6 +6,7 @@ HERE=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 TEST_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 TEST_IMAGE=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+TEST_TOOLS_IMAGE=sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 
 # 创建测试目录并清空副作用计数。
 new_scratch() {
@@ -17,14 +18,14 @@ new_scratch() {
 
 # 写入精确 21 键审批。
 write_approval() {
-    local path=$1 mode=$2 order=$3
+    local path=$1 mode=$2 order=$3 tools_image=${4:-$TEST_IMAGE}
     {
         printf 'schema_version\t1\nrun_id\tcontract\nexpires_at_epoch\t2000000000\n'
         printf 'host_machine_id\t0123456789abcdef0123456789abcdef\n'
         printf 'host_boot_id\taaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n'
         printf 'runner_user\tgmtest\nrunner_uid\t10001\nrunner_gid\t10001\n'
         printf 'source_dir\t/approved/source\nsource_sha256\t%s\n' "$TEST_SHA"
-        printf 'product_image_id\t%s\ntools_image_id\t%s\n' "$TEST_IMAGE" "$TEST_IMAGE"
+        printf 'product_image_id\t%s\ntools_image_id\t%s\n' "$TEST_IMAGE" "$tools_image"
         printf 'product_archive\t/approved/product.tar\nproduct_archive_sha256\t%s\n' "$TEST_SHA"
         printf 'tools_archive\t/approved/tools.tar\ntools_archive_sha256\t%s\n' "$TEST_SHA"
         printf 'mapping_profile_sha256\t%s\ndockerd_sha256\t%s\n' "$TEST_SHA" "$TEST_SHA"
@@ -36,7 +37,13 @@ write_approval() {
 # 安装稳定的载体事实边界。
 setup_boundaries() {
     local scratch=$1
-    carrier_effect() { printf '%s\n' "$*" >> "$scratch/mutations"; }
+    carrier_effect() {
+        printf '%s\n' "$*" >> "$scratch/mutations"
+        case "$*" in
+            *" info --format {{.Driver}}") printf 'vfs\n' ;;
+            *" image inspect --format {{.Id}} "*) printf '%s\n' "${@: -1}" ;;
+        esac
+    }
     carrier_now_epoch() { printf '1700000000\n'; }
     carrier_current_uid() { printf '0\n'; }
     carrier_host_machine_id() { printf '0123456789abcdef0123456789abcdef\n'; }
@@ -102,6 +109,47 @@ case_create_builds_bound_state() {
     grep -Fqx $'exec_root\t'"$scratch/run/contract/docker-exec" "$state" || return 1
     awk -F '\t' '$1 == "approval_sha256" && $2 ~ /^[0-9a-f]{64}$/ { found=1 } END { exit !found }' "$state" || return 1
     rm -rf "$scratch"
+}
+
+case_create_imports_approved_archives_and_checks_ids() {
+    local scratch approval state_dir rc=0
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/input.tsv; write_approval "$approval" mapping-probe none "$TEST_TOOLS_IMAGE"
+    mkdir -p "$scratch/state" "$scratch/run"
+    prepare_host_before "$scratch" "$approval" || return 1
+    state_dir=$scratch/state/contract
+    carrier_create "$approval" "$state_dir" || rc=$?
+    [[ $rc == 0 && -f $state_dir/state.tsv ]] || return 1
+    grep -Fqx "docker --host unix://$scratch/run/contract/docker.sock info --format {{.Driver}}" "$scratch/mutations" || return 1
+    grep -Fqx "docker --host unix://$scratch/run/contract/docker.sock image load --input /approved/product.tar" "$scratch/mutations" || return 1
+    grep -Fqx "docker --host unix://$scratch/run/contract/docker.sock image load --input /approved/tools.tar" "$scratch/mutations" || return 1
+    grep -Fqx "docker --host unix://$scratch/run/contract/docker.sock image inspect --format {{.Id}} $TEST_IMAGE" "$scratch/mutations" || return 1
+    grep -Fqx "docker --host unix://$scratch/run/contract/docker.sock image inspect --format {{.Id}} $TEST_TOOLS_IMAGE" "$scratch/mutations" || return 1
+    [[ $(grep -c ' image inspect --format {{.Id}} sha256:' "$scratch/mutations") == 2 ]] || return 1
+    grep -Fqx '{"storage-driver":"vfs"}' "$state_dir/daemon.json" || return 1
+    rm -rf "$scratch"
+}
+
+case_create_rejects_driver_or_image_drift_before_state() {
+    local scratch approval state_dir rc kind
+    for kind in driver short-id import; do
+        scratch=$(new_scratch); setup_boundaries "$scratch"
+        approval=$scratch/input.tsv; write_approval "$approval" mapping-probe none
+        mkdir -p "$scratch/state" "$scratch/run"
+        prepare_host_before "$scratch" "$approval" || return 1
+        carrier_effect() {
+            printf '%s\n' "$*" >> "$scratch/mutations"
+            case "$*" in
+                *" info --format {{.Driver}}") if [[ $kind == driver ]]; then printf 'overlay2\n'; else printf 'vfs\n'; fi ;;
+                *" image load --input /approved/tools.tar") [[ $kind != import ]] ;;
+                *" image inspect --format {{.Id}} "*) if [[ $kind == short-id ]]; then printf 'sha256:bbbbbbbbbbbb\n'; else printf '%s\n' "$TEST_IMAGE"; fi ;;
+            esac
+        }
+        state_dir=$scratch/state/contract
+        rc=0; carrier_create "$approval" "$state_dir" || rc=$?
+        [[ $rc != 0 && ! -e $state_dir/state.tsv && ! -e $scratch/run/contract ]] || return 1
+        rm -rf "$scratch"
+    done
 }
 
 # run 必须从宿主 self namespace 进入 holder，并向真实 guard 传递固定九参数。
@@ -1185,7 +1233,7 @@ rc=0
 ( case_full_failed_primary_stops_holder_and_preserves_exit ) || rc=$?
 printf '%s EXIT=%s\n' full_failed_primary_stops_holder_and_preserves_exit "$rc"
 [[ $rc == 0 ]] || failed=1
-for name in create_builds_bound_state create_rejects_frozen_input_hash_drift create_waits_for_dockerd_and_rolls_back_exactly create_grants_runner_traverse_without_write create_requires_complete_host_before create_rejects_missing_state_dir_before_side_effects create_requires_matching_host_before_identity create_failure_preserves_host_before run_enters_holder_with_real_guard_args run_requires_host_self_namespace run_uses_fixed_approval_copy run_validates_manifest_attestation_and_profile run_requires_fixed_evidence_root sequence_passes_approved_order_to_guard sequence_rejects_wrong_order_and_holder_drift cleanup_and_recover_are_identity_bound recover_binds_fixed_root_owner_digest_and_run guard_recovery_binding_closes_with_carrier_recover run_rejects_state_hash_drift verify_binds_holder_namespace_and_dockerd_paths approval_requires_exact_21_keys approval_mode_order_pair_is_closed approval_aligns_guard_identity_boundary approval_validates_every_field run_requires_exact_approved_mode_order run_binds_approval_through_state_and_manifest reject_host_namespace reject_reused_holder_pid reject_socket_replacement socket_permissions_reject_world_access independent_dockerd_paths mount_propagation_private host_inventory_uses_closed_readonly_argv host_inventory_requires_formal_state_root host_inventory_rejects_runner_and_foreign_namespace host_inventory_pins_host_identity host_inventory_uses_approved_identity host_inventory_has_no_business_delete_path host_inventory_writes_immutable_snapshot host_inventory_compares_every_command host_inventory_root_does_not_conflict_with_create host_inventory_rejects_overrides_and_pins_socket_daemon host_inventory_after_matches_before_identity host_inventory_requires_sha256_ids host_inventory_hashes_inspect_evidence_and_preserves_identity host_inventory_normalizes_and_sorts_rules host_inventory_sorts_collections_and_preserves_inspect_structure full_waits_for_cleanup_and_after_before_finalizing full_cleanup_failure_preserves_primary_and_blocks_final cleanup_waits_and_preserves_state_on_uncertainty cleanup_rejects_missing_or_forged_guard_final_before_stopping_holder cleanup_accepts_failed_primary_with_known_clean_result cleanup_retains_holder_when_guard_retains_isolation cleanup_waits_for_round_containerd_helpers full_success_chain_publishes_bound_zero full_query_failure_chain_does_not_publish final_without_outer_query_does_not_claim_zero_residual full_host_difference_rejects_without_final host_compare_rejects_incomplete_after host_compare_rejects_identity_drift full_finalizer_failure_cannot_succeed after_query_failure_records_raw_status carrier_final_written_before_mapping_finalize; do
+for name in create_builds_bound_state create_imports_approved_archives_and_checks_ids create_rejects_driver_or_image_drift_before_state create_rejects_frozen_input_hash_drift create_waits_for_dockerd_and_rolls_back_exactly create_grants_runner_traverse_without_write create_requires_complete_host_before create_rejects_missing_state_dir_before_side_effects create_requires_matching_host_before_identity create_failure_preserves_host_before run_enters_holder_with_real_guard_args run_requires_host_self_namespace run_uses_fixed_approval_copy run_validates_manifest_attestation_and_profile run_requires_fixed_evidence_root sequence_passes_approved_order_to_guard sequence_rejects_wrong_order_and_holder_drift cleanup_and_recover_are_identity_bound recover_binds_fixed_root_owner_digest_and_run guard_recovery_binding_closes_with_carrier_recover run_rejects_state_hash_drift verify_binds_holder_namespace_and_dockerd_paths approval_requires_exact_21_keys approval_mode_order_pair_is_closed approval_aligns_guard_identity_boundary approval_validates_every_field run_requires_exact_approved_mode_order run_binds_approval_through_state_and_manifest reject_host_namespace reject_reused_holder_pid reject_socket_replacement socket_permissions_reject_world_access independent_dockerd_paths mount_propagation_private host_inventory_uses_closed_readonly_argv host_inventory_requires_formal_state_root host_inventory_rejects_runner_and_foreign_namespace host_inventory_pins_host_identity host_inventory_uses_approved_identity host_inventory_has_no_business_delete_path host_inventory_writes_immutable_snapshot host_inventory_compares_every_command host_inventory_root_does_not_conflict_with_create host_inventory_rejects_overrides_and_pins_socket_daemon host_inventory_after_matches_before_identity host_inventory_requires_sha256_ids host_inventory_hashes_inspect_evidence_and_preserves_identity host_inventory_normalizes_and_sorts_rules host_inventory_sorts_collections_and_preserves_inspect_structure full_waits_for_cleanup_and_after_before_finalizing full_cleanup_failure_preserves_primary_and_blocks_final cleanup_waits_and_preserves_state_on_uncertainty cleanup_rejects_missing_or_forged_guard_final_before_stopping_holder cleanup_accepts_failed_primary_with_known_clean_result cleanup_retains_holder_when_guard_retains_isolation cleanup_waits_for_round_containerd_helpers full_success_chain_publishes_bound_zero full_query_failure_chain_does_not_publish final_without_outer_query_does_not_claim_zero_residual full_host_difference_rejects_without_final host_compare_rejects_incomplete_after host_compare_rejects_identity_drift full_finalizer_failure_cannot_succeed after_query_failure_records_raw_status carrier_final_written_before_mapping_finalize; do
     rc=0
     ( "case_$name" ) || rc=$?
     printf '%s EXIT=%s\n' "$name" "$rc"

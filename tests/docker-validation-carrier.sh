@@ -216,7 +216,7 @@ carrier_host_snapshot_matches_approval() {
 carrier_create() {
     local approval=${1:-} state_dir=${2:-} state_root runtime_root run_dir approval_copy holder holder_start namespace
     local net_device net_inode mnt_device mnt_inode socket_device socket_inode socket_uid socket_gid socket_realpath
-    local dockerd dockerd_start endpoint socket data_root exec_root daemon facts approval_hash
+    local dockerd dockerd_start endpoint socket data_root exec_root daemon facts approval_hash driver image_id
     [[ $# == 2 ]] || return 2
     [[ $(carrier_current_uid) == 0 ]] || return 77
     carrier_approval_load "$approval" || return $?
@@ -258,7 +258,7 @@ carrier_create() {
     read -r net_device net_inode mnt_device mnt_inode <<< "$namespace"
     data_root=$state_dir/docker-data; exec_root=$run_dir/docker-exec
     mkdir -p "$data_root" "$exec_root" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
-    printf '{}\n' > "$state_dir/daemon.json" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
+    printf '{"storage-driver":"vfs"}\n' > "$state_dir/daemon.json" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
     chmod 600 "$state_dir/daemon.json" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
     endpoint=unix://$run_dir/docker.sock; socket=$run_dir/docker.sock
     dockerd=$(carrier_start_dockerd "$holder" dockerd --config-file "$state_dir/daemon.json" --data-root "$data_root" --exec-root "$exec_root" --pidfile "$run_dir/dockerd.pid" --host "$endpoint" --containerd-namespace "gitdaemon-$CARRIER_RUN_ID" --containerd-plugins-namespace "gitdaemon-$CARRIER_RUN_ID-plugins") || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
@@ -269,6 +269,13 @@ carrier_create() {
     local socket_mode
     read -r socket_device socket_inode socket_uid socket_gid socket_mode socket_realpath <<< "$facts"
     [[ $socket_uid == 0 && $socket_gid == "$CARRIER_RUNNER_GID" && $socket_mode == 660 ]] || { carrier_create_rollback "$holder" "$dockerd" "$state_dir" "$run_dir"; return 77; }
+    driver=$(carrier_effect docker --host "$endpoint" info --format '{{.Driver}}') || { carrier_create_rollback "$holder" "$dockerd" "$state_dir" "$run_dir"; return 80; }
+    [[ $driver == vfs ]] || { carrier_create_rollback "$holder" "$dockerd" "$state_dir" "$run_dir"; return 77; }
+    carrier_effect docker --host "$endpoint" image load --input "$product_archive" || { carrier_create_rollback "$holder" "$dockerd" "$state_dir" "$run_dir"; return 80; }
+    carrier_effect docker --host "$endpoint" image load --input "$tools_archive" || { carrier_create_rollback "$holder" "$dockerd" "$state_dir" "$run_dir"; return 80; }
+    for image_id in "$CARRIER_PRODUCT_IMAGE_ID" "$CARRIER_TOOLS_IMAGE_ID"; do
+        [[ $(carrier_effect docker --host "$endpoint" image inspect --format '{{.Id}}' "$image_id") == "$image_id" ]] || { carrier_create_rollback "$holder" "$dockerd" "$state_dir" "$run_dir"; return 77; }
+    done
     {
         printf 'schema_version\t1\nrun_id\t%s\n' "$CARRIER_RUN_ID"
         printf 'host_machine_id\t%s\nhost_boot_id\t%s\n' "$CARRIER_HOST_MACHINE_ID" "$CARRIER_HOST_BOOT_ID"
