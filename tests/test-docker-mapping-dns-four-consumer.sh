@@ -175,41 +175,50 @@ check_binding() (
 )
 
 dispatch() (
-    local case_name=$1 kind=$2 name rc=0
-    IT_EVIDENCE_DIR=$WORK/dispatch-$1-$2
-    mkdir -p "$IT_EVIDENCE_DIR/control"
-    IT_CONTROL_DIR=$IT_EVIDENCE_DIR/control
-    local GUARD_RUNNER_MANIFEST=$IT_EVIDENCE_DIR/manifest MAPPING_MANIFEST=$IT_EVIDENCE_DIR/manifest VE_RUN_ID=$IT_RUN_ID
-    printf 'manifest\n' > "$GUARD_RUNNER_MANIFEST"
-    sha256sum "$GUARD_RUNNER_MANIFEST" > "$IT_EVIDENCE_DIR/inputs.sha256"
-    sha256sum "$IT_EVIDENCE_DIR/inputs.sha256" | cut -d' ' -f1 > "$IT_EVIDENCE_DIR/inputs.sha256.digest"
-    mapping_scenario_input_facts() { printf '0 644\n'; }
+    local case_name=$1 kind=$2 name rc=0 called=$IT_EVIDENCE_DIR/called-$1-$2
     IT_NEGATIVE_SEEN=()
+    integration_run_input_prepare || return 1
+    [[ $IT_EVIDENCE_DIR == "$WORK/dispatch" && $IT_CONTROL_DIR == "$WORK/dispatch/control" ]] || return 1
+    printf 'run_id\t%s\nmanifest_sha256\t%s\ninput_sha256\t%s\n' "$IT_RUN_ID" "$DISPATCH_MANIFEST_SHA" "$DISPATCH_INPUT_SHA" | cmp -s - "$IT_CONTROL_DIR/mapping-run-input.tsv" || return 1
     mapping_negative_run() {
         [[ $1 == "$case_name" && $2 == "$kind" ]] || return 80
-        printf '%s\n' "$*" > "$IT_EVIDENCE_DIR/called"
+        printf '%s\n' "$*" > "$called"
         return 80
     }
-    for name in inputs.sha256 inputs.sha256.digest; do
+    for name in manifest inputs.sha256 inputs.sha256.digest; do
         mv "$IT_EVIDENCE_DIR/$name" "$IT_EVIDENCE_DIR/$name.saved"
         IT_NEGATIVE_SEEN=()
         FIXTURE_FAILURES=0
         check_mapping_negative "$case_name" "$case_name/$kind" "$kind" || return 1
-        [[ ! -e $IT_EVIDENCE_DIR/called && ${IT_NEGATIVE_SEEN[$case_name/$kind]:-} == 1 && $FIXTURE_FAILURES == 1 ]] || return 1
+        [[ ! -e $called && ! -e $IT_CONTROL_DIR/mapping-negative-matrix.tsv && ${IT_NEGATIVE_SEEN[$case_name/$kind]:-} == 1 && $FIXTURE_FAILURES == 1 ]] || return 1
         mv "$IT_EVIDENCE_DIR/$name.saved" "$IT_EVIDENCE_DIR/$name"
     done
     IT_NEGATIVE_SEEN=()
     FIXTURE_FAILURES=0
     check_mapping_negative "$case_name" "$case_name/$kind" "$kind" || rc=$?
-    [[ $rc == 0 && -s $IT_EVIDENCE_DIR/called && ${IT_NEGATIVE_SEEN[$case_name/$kind]:-} == 1 && $FIXTURE_FAILURES == 1 ]]
+    [[ $rc == 0 && -s $called && ! -e $IT_CONTROL_DIR/mapping-negative-matrix.tsv && ${IT_NEGATIVE_SEEN[$case_name/$kind]:-} == 1 && $FIXTURE_FAILURES == 1 ]] || return 1
+    printf 'run_id\t%s\nmanifest_sha256\t%s\ninput_sha256\t%s\n' "$IT_RUN_ID" "$DISPATCH_MANIFEST_SHA" "$DISPATCH_INPUT_SHA" | cmp -s - "$IT_CONTROL_DIR/mapping-run-input.tsv"
 )
 
 failed=0
+IT_EVIDENCE_DIR=$WORK/dispatch
+IT_CONTROL_DIR=$IT_EVIDENCE_DIR/control
+GUARD_RUNNER_MANIFEST=$IT_EVIDENCE_DIR/manifest
+MAPPING_MANIFEST=$GUARD_RUNNER_MANIFEST
+VE_RUN_ID=$IT_RUN_ID
+mkdir -p "$IT_CONTROL_DIR"
+printf 'manifest\n' > "$GUARD_RUNNER_MANIFEST"
+sha256sum "$GUARD_RUNNER_MANIFEST" > "$IT_EVIDENCE_DIR/inputs.sha256"
+sha256sum "$IT_EVIDENCE_DIR/inputs.sha256" | cut -d' ' -f1 > "$IT_EVIDENCE_DIR/inputs.sha256.digest"
+mapping_scenario_input_facts() { printf '0 644\n'; }
+integration_run_input_prepare
+DISPATCH_MANIFEST_SHA=$(mapping_scenario_hash_of "$GUARD_RUNNER_MANIFEST")
+DISPATCH_INPUT_SHA=$(mapping_scenario_frozen_input_hash "$IT_EVIDENCE_DIR")
 for case_name in dns-false-green unreachable-map-system; do
     for kind in fallback direct; do
-        case_contract "$case_name" "$kind" || failed=1
-        raw_contract "$case_name" "$kind" || failed=1
-        check_binding "$case_name" "$kind" || failed=1
+        (unset MAPPING_MANIFEST; case_contract "$case_name" "$kind") || failed=1
+        (unset MAPPING_MANIFEST; raw_contract "$case_name" "$kind") || failed=1
+        (unset MAPPING_MANIFEST; check_binding "$case_name" "$kind") || failed=1
         dispatch "$case_name" "$kind" || failed=1
     done
 done
