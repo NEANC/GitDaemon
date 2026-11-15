@@ -7,6 +7,7 @@ trap 'rm -rf "$WORK"' EXIT
 # 模拟 Docker 外部事实，所有对象只存于本例临时目录，不运行容器命令。
 probe_contract_docker() {
     local kind='' action=${1:-} arg id name role='' scenario='' run='' format='' network='' file object_kind='' filter='' named=0
+    local subnet='' gateway='' bridge='' internal=false ipv6=false
     printf '%s\n' "$*" >> "$CASE_DIR/docker.log"
     case "$action" in
         volume|network) kind=$action; shift; action=${1:-} ;;
@@ -42,13 +43,19 @@ probe_contract_docker() {
                         esac
                         shift ;;
                     --network) network=$1; shift ;;
+                    --ipv6=false) ipv6=false ;;
+                    --ipv6=true) ipv6=true ;;
+                    --internal) internal=true ;;
+                    --subnet) subnet=$1; shift ;;
+                    --gateway) gateway=$1; shift ;;
+                    -o) bridge=${1#com.docker.network.bridge.name=}; shift ;;
                     --name) name=$1; named=1; shift ;;
                 esac
             done
             [[ $kind != container || $named == 1 ]] || name="gm-$run-$role"
             id=$name
             [[ $kind == volume ]] || id=$(printf '%s' "$kind:$name" | sha256sum | cut -d' ' -f1)
-            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$scenario" "$role" "$network" "$name" "$kind" > "$CASE_DIR/objects/$id"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$scenario" "$role" "$network" "$name" "$kind" "$subnet" "$gateway" "$bridge" "$internal" "$ipv6" > "$CASE_DIR/objects/$id"
             printf '%s\n' "$id"
             ;;
         inspect)
@@ -65,11 +72,11 @@ probe_contract_docker() {
             case "$format" in
                 '{{.Id}}|{{.Name}}|{{.Internal}}|{{.EnableIPv6}}|{{range .IPAM.Config}}{{.Subnet}}|{{.Gateway}}{{end}}|{{index .Options "com.docker.network.bridge.name"}}|{{index .Labels "gitdaemon.run"}}|{{index .Labels "gitdaemon.scenario"}}|{{index .Labels "gitdaemon.role"}}')
                     [[ $kind == network && $(cut -f6 "$CASE_DIR/objects/$id") == network ]] || return 98
-                    printf '%s|%s|true|false|%s|%s|%s|%s|%s|%s\n' \
+                    printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
                         "$id" "$(cut -f5 "$CASE_DIR/objects/$id")" \
-                        "$(awk -F '\t' '$1 == "cidr" {print $2}' "$CASE_DIR/profile")" \
-                        "$(awk -F '\t' '$1 == "gateway" {print $2}' "$CASE_DIR/profile")" \
-                        "$(awk -F '\t' '$1 == "bridge" {print $2}' "$CASE_DIR/profile")" \
+                        "$(cut -f10 "$CASE_DIR/objects/$id")" "$(cut -f11 "$CASE_DIR/objects/$id")" \
+                        "$(cut -f7 "$CASE_DIR/objects/$id")" "$(cut -f8 "$CASE_DIR/objects/$id")" \
+                        "$(cut -f9 "$CASE_DIR/objects/$id")" \
                         "$(cut -f1 "$CASE_DIR/objects/$id")" "$(cut -f2 "$CASE_DIR/objects/$id")" \
                         "$(cut -f3 "$CASE_DIR/objects/$id")" ;;
                 '{{.Id}}') printf '%s\n' "$id" ;;
@@ -111,6 +118,16 @@ probe_contract_docker() {
 # 加载真实库后，仅注入环境授权和 Docker 外部边界，保留所有被测业务函数。
 probe_contract_source() {
     builtin source "$@"
+    if [[ $1 == */docker-resource-ledger.sh && ${CONTRACT_MODE:-} == wrong-gateway ]]; then
+        resource_docker() {
+            local -a args=("$@")
+            local i
+            for ((i=0; i<${#args[@]}; i++)); do
+                if [[ ${args[i]} == --gateway ]]; then args[i+1]=140.82.112.2; fi
+            done
+            validation_docker "${args[@]}"
+        }
+    fi
     if [[ $1 == */docker-validation-environment.sh ]]; then
         validation_environment_verify() {
             [[ ${CONTRACT_MODE:-} != auth-fail ]] || return 77
@@ -216,7 +233,7 @@ probe_entry_case() {
     [[ ! -e $CASE_DIR/probe-summary.tsv && ! -e $CASE_DIR/probe-summary.tsv.tmp && ! -e $CASE_DIR/mapping-full-summary.tsv ]] || return 1
     ! grep -Eq 'NETWORK_START|UNEXPECTED' "$CASE_DIR/events" || return 1
     case "$mode" in
-        ready|fixture-fail|wrong-ack|control-fail) grep -q '^READY ' "$CASE_DIR/events" || return 1 ;;
+        ready|wrong-gateway|fixture-fail|wrong-ack|control-fail) grep -q '^READY ' "$CASE_DIR/events" || return 1 ;;
         auth-fail) [[ ! -e $CASE_DIR/docker.log ]] || return 1 ;;
         prepare-fail) ! grep -q '^READY ' "$CASE_DIR/events" || return 1 ;;
     esac
@@ -276,7 +293,7 @@ for spec in container:evidence-verify:gm-mtest-evidence-verify network:witness-n
     ( probe_docker_identity_case "$kind" "$role" "$name" ) || { printf 'IDENTITY RED %s\n' "$spec"; failed=1; }
 done
 ( probe_docker_filter_case ) || { printf 'FILTER RED\n'; failed=1; }
-for spec in ready:80 fixture-fail:80 wrong-ack:65 control-fail:42 prepare-fail:80 auth-fail:77; do
+for spec in ready:80 wrong-gateway:1 fixture-fail:80 wrong-ack:65 control-fail:42 prepare-fail:80 auth-fail:77; do
     ( probe_entry_case "${spec%:*}" "${spec#*:}" ) || failed=1
 done
 ( probe_unimplemented_checks ) || failed=1
