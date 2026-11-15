@@ -39,6 +39,15 @@ check_case() {
     prepare_socket "$root/upstream" tcp "$address" 01BB "$state" 10001 12345
     prepare_socket "$root/dns" udp "$dns_address" 0035 07 10001 23456
     prepare_socket "$root/dns" tcp "$dns_address" 0035 0A 10001 34567
+    case "$name" in
+        wrong-socket-inode)
+            rm "$root/upstream/12345/fd/7"
+            ln -s 'socket:[99999]' "$root/upstream/12345/fd/7"
+            ;;
+        wrong-process-uid)
+            printf 'Name:\tfixture\nUid:\t10002\t10002\t10002\t10002\n' > "$root/upstream/12345/status"
+            ;;
+    esac
     mapping_probe_check_uid_ports profile product tools "$root/evidence" || rc=$?
     printf '%s EXPECT=%s ACTUAL=%s\n' "$name" "$expected" "$rc"
     [[ $rc == "$expected" ]] || { cat "$root/evidence/uid-ports.raw.log" "$root/upstream/net/tcp"; return 1; }
@@ -59,3 +68,5 @@ check_case loopback 0100007F 0A 80
 check_case dns-loopback 00000000 0A 80 0100007F
 check_case foreign 0201A8C0 0A 80
 check_case wrong-state 00000000 01 80
+check_case wrong-socket-inode 00000000 0A 80
+check_case wrong-process-uid 00000000 0A 80
