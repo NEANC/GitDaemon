@@ -63,6 +63,15 @@ probe_contract_docker() {
             fi
             [[ -f $CASE_DIR/objects/$id ]] || return 1
             case "$format" in
+                '{{.Id}}|{{.Name}}|{{.Internal}}|{{.EnableIPv6}}|{{range .IPAM.Config}}{{.Subnet}}|{{.Gateway}}{{end}}|{{index .Options "com.docker.network.bridge.name"}}|{{index .Labels "gitdaemon.run"}}|{{index .Labels "gitdaemon.scenario"}}|{{index .Labels "gitdaemon.role"}}')
+                    [[ $kind == network && $(cut -f6 "$CASE_DIR/objects/$id") == network ]] || return 98
+                    printf '%s|%s|true|false|%s|%s|%s|%s|%s|%s\n' \
+                        "$id" "$(cut -f5 "$CASE_DIR/objects/$id")" \
+                        "$(awk -F '\t' '$1 == "cidr" {print $2}' "$CASE_DIR/profile")" \
+                        "$(awk -F '\t' '$1 == "gateway" {print $2}' "$CASE_DIR/profile")" \
+                        "$(awk -F '\t' '$1 == "bridge" {print $2}' "$CASE_DIR/profile")" \
+                        "$(cut -f1 "$CASE_DIR/objects/$id")" "$(cut -f2 "$CASE_DIR/objects/$id")" \
+                        "$(cut -f3 "$CASE_DIR/objects/$id")" ;;
                 '{{.Id}}') printf '%s\n' "$id" ;;
                 '{{.Name}}') name=$(cut -f5 "$CASE_DIR/objects/$id"); printf '%s\n' "${name:-$id}" ;;
                 *gitdaemon.run*) cut -f1-3 "$CASE_DIR/objects/$id" ;;
