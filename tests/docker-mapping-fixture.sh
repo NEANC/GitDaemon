@@ -254,7 +254,7 @@ mapping_network_create() {
         --label "gitdaemon.run=$MP_RUN_ID" \
         --label "gitdaemon.scenario=$scenario" \
         --label "gitdaemon.role=$MAPPING_LEDGER_ROLE" \
-        --ipv6=false --internal --subnet "$MP_CIDR" -o "com.docker.network.bridge.name=$MP_BRIDGE" \
+        --ipv6=false --internal --subnet "$MP_CIDR" --gateway "$MP_GATEWAY" -o "com.docker.network.bridge.name=$MP_BRIDGE" \
         "$MP_NETWORK_NAME" || return $?
     id=$RESOURCE_CREATED_ID
     [[ -n $id ]] || return 2
