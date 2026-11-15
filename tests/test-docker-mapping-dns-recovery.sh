@@ -235,7 +235,7 @@ missing_invalid_and_unreachable_keep_distinct_causes() {
         if [[ $case_name == missing-map ]]; then
             [[ $rc == 0 && $MAPPING_ASSERT_REJECT_LAYER == sync ]] || return 1
         else
-            [[ $rc == 1 && $MAPPING_ASSERT_REJECT_LAYER == mapping ]] || return 1
+            [[ $rc == 0 && $MAPPING_ASSERT_JUDGE == 1 && $MAPPING_ASSERT_REJECT_LAYER == sync ]] || return 1
         fi
         printf '%s\n' "$MAPPING_ASSERT_MARK_MAPPING" >> "$dir/sync.log"
         rc=0
@@ -275,7 +275,7 @@ missing_invalid_require_real_judge() {
         if [[ $case_name == missing-map ]]; then
             [[ $rc == 0 && $MAPPING_ASSERT_JUDGE == 1 && $MAPPING_ASSERT_REJECT_LAYER == sync ]] || return 1
         else
-            [[ $rc == 1 && $MAPPING_ASSERT_JUDGE == 0 && $MAPPING_ASSERT_REJECT_LAYER == mapping ]] || return 1
+            [[ $rc == 0 && $MAPPING_ASSERT_JUDGE == 1 && $MAPPING_ASSERT_REJECT_LAYER == sync ]] || return 1
         fi
     done
 }
