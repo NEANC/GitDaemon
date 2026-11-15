@@ -829,6 +829,25 @@ mapping_isolation_stop_failure() {
 }
 
 # 隔离判定：五类 DROP 计数均增长、接收端计数零变化；未完成正校准不得通过。
+mapping_isolation_snapshot_receipt_accept() {
+    local sub=$1 stage=$2 generation=$3 network_id=$4 profile_sha256=$5 expected_seq=$6 target=$7 receipt=$1/$2.receipt
+    local seq rules_sha witness_sha root=${IT_CONTROL_DIR%/control}
+    [[ -f $receipt && ! -L $receipt && -r $receipt && -s $receipt ]] || return 80
+    [[ $(wc -l < "$receipt") == 7 ]] || return 80
+    seq=$(awk -F '\t' '$1 == "seq" {print $2}' "$receipt")
+    rules_sha=$(awk -F '\t' '$1 == "rules_sha256" {print $2}' "$receipt")
+    witness_sha=$(awk -F '\t' '$1 == "witness_sha256" {print $2}' "$receipt")
+    [[ $seq =~ ^[1-9][0-9]*$ && $rules_sha =~ ^[0-9a-f]{64}$ && $witness_sha =~ ^[0-9a-f]{64}$ ]] || return 80
+    [[ $(cat "$receipt") == "$(printf 'target\t%s\nseq\t%s\ngeneration\t%s\nnetwork_id\t%s\nprofile_sha256\t%s\nrules_sha256\t%s\nwitness_sha256\t%s' \
+        "$target" "$seq" "$generation" "$network_id" "$profile_sha256" "$rules_sha" "$witness_sha")" ]] || return 1
+    [[ $seq == "$expected_seq" ]] || return 1
+    [[ -n ${IT_CONTROL_DIR:-} && $root != "$IT_CONTROL_DIR" && -f $root/mapping-snapshot-$seq.receipt && ! -L $root/mapping-snapshot-$seq.receipt && -r $root/mapping-snapshot-$seq.receipt ]] || return 80
+    cmp -s "$receipt" "$root/mapping-snapshot-$seq.receipt" || return 1
+    [[ $(sha256sum "$sub/$stage.rules" | cut -d' ' -f1) == "$rules_sha" && \
+        $(sha256sum "$sub/$stage.witness" | cut -d' ' -f1) == "$witness_sha" ]] || return 1
+    return 0
+}
+
 mapping_isolation_check() {
     local product=${1:-} generation=${2:-} profile=${3:-}
     local before after wb wa key cb ca seq_before seq_after base dir negative_rc name stage original_rc pid spec proto port dest product_id ledger
@@ -861,11 +880,13 @@ mapping_isolation_check() {
         for name in rules witness receipt; do
             cp -- "$base/mapping-snapshot-$CONTROL_SEQ.$name" "$dir/calibration.before.$name" || return 80
         done
+        mapping_isolation_snapshot_receipt_accept "$dir" calibration.before "$generation" "$MP_NETWORK_ID" "$MP_PROFILE_SHA256" "$CONTROL_SEQ" "$key" || return $?
         mapping_receiver_probe "$key" || return 80
         mapping_control_request mapping-snapshot "$generation" "$MP_NETWORK_ID" "$MP_PROFILE_SHA256" "$key" || return 80
         for name in rules witness receipt; do
             cp -- "$base/mapping-snapshot-$CONTROL_SEQ.$name" "$dir/calibration.after.$name" || return 80
         done
+        mapping_isolation_snapshot_receipt_accept "$dir" calibration.after "$generation" "$MP_NETWORK_ID" "$MP_PROFILE_SHA256" "$CONTROL_SEQ" "$key" || return $?
         wb=$(mapping_witness "$dir/calibration.before.witness") || return 80
         wa=$(mapping_witness "$dir/calibration.after.witness") || return 80
         mapping_witness_growth "$wb" "$wa" "$key" || return 1
@@ -897,6 +918,7 @@ mapping_isolation_check() {
         fi
         mapping_isolation_resume "$key" "$dir" "$stage" "$original_rc" "$pid" || return 80
         [[ $stage == none ]] || return 80
+        mapping_isolation_snapshot_receipt_accept "$dir" negative "$generation" "$MP_NETWORK_ID" "$MP_PROFILE_SHA256" "$CONTROL_SEQ" "$key" || return $?
         printf 'probe_exit\t%s\n' "$negative_rc" > "$dir/negative.tsv" || return 80
         mapping_receiver_probe "$key" || return 80
         mapping_control_request mapping-snapshot "$generation" "$MP_NETWORK_ID" "$MP_PROFILE_SHA256" "$key" || return 80
@@ -913,6 +935,8 @@ mapping_isolation_check() {
             cp -- "$base/mapping-snapshot-$seq_before.$name" "$dir/before.$name" || return 80
             cp -- "$base/mapping-snapshot-$seq_after.$name" "$dir/after.$name" || return 80
         done
+        mapping_isolation_snapshot_receipt_accept "$dir" before "$generation" "$MP_NETWORK_ID" "$MP_PROFILE_SHA256" "$seq_before" "$key" || return $?
+        mapping_isolation_snapshot_receipt_accept "$dir" after "$generation" "$MP_NETWORK_ID" "$MP_PROFILE_SHA256" "$seq_after" "$key" || return $?
         wb=$(mapping_witness "$dir/before.witness") || return 80
         wa=$(mapping_witness "$dir/after.witness") || return 80
         [[ $wb == "$wa" ]] || return 1

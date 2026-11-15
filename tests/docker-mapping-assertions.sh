@@ -1711,26 +1711,6 @@ mapping_full_accept() {
     mapping_negative_matrix_accept "$dir/mapping-negative-matrix.tsv" "$run" "$manifest" "$input" || return 1
     return 0
 }
-mapping_isolation_snapshot_receipt_accept() {
-    local sub=$1 stage=$2 generation=$3 network_id=$4 profile_sha256=$5 expected_seq=$6 target=$7 receipt=$1/$2.receipt
-    local seq rules_sha witness_sha root=${IT_CONTROL_DIR%/control}
-    [[ -f $receipt && ! -L $receipt && -r $receipt && -s $receipt ]] || return 80
-    [[ $(wc -l < "$receipt") == 7 ]] || return 80
-    seq=$(awk -F '\t' '$1 == "seq" {print $2}' "$receipt")
-    rules_sha=$(awk -F '\t' '$1 == "rules_sha256" {print $2}' "$receipt")
-    witness_sha=$(awk -F '\t' '$1 == "witness_sha256" {print $2}' "$receipt")
-    [[ $seq =~ ^[1-9][0-9]*$ && $rules_sha =~ ^[0-9a-f]{64}$ && $witness_sha =~ ^[0-9a-f]{64}$ ]] || return 80
-    [[ $(cat "$receipt") == "$(printf 'target\t%s\nseq\t%s\ngeneration\t%s\nnetwork_id\t%s\nprofile_sha256\t%s\nrules_sha256\t%s\nwitness_sha256\t%s' \
-        "$target" "$seq" "$generation" "$network_id" "$profile_sha256" "$rules_sha" "$witness_sha")" ]] || return 1
-    [[ $seq == "$expected_seq" ]] || return 1
-    [[ -n ${IT_CONTROL_DIR:-} && $root != "$IT_CONTROL_DIR" && -f $root/mapping-snapshot-$seq.receipt && ! -L $root/mapping-snapshot-$seq.receipt && -r $root/mapping-snapshot-$seq.receipt ]] || return 80
-    cmp -s "$receipt" "$root/mapping-snapshot-$seq.receipt" || return 1
-    [[ $(sha256sum "$sub/$stage.rules" | cut -d' ' -f1) == "$rules_sha" && \
-        $(sha256sum "$sub/$stage.witness" | cut -d' ' -f1) == "$witness_sha" ]] || return 1
-    return 0
-}
-
-
 mapping_isolation_probe_command_accept() {
     local sub=$1 kind=$2 key=$3 generation=$4 network=$5 before=$6 after=$7 product=${8:-} file=$1/$2/command.tsv
     local spec proto port dest token command status raw_sha
