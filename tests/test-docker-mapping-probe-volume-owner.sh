@@ -64,8 +64,10 @@ volume_helper_case() (
     resource_docker() {
         case $1 in
             inspect)
+                [[ ${2:-} == -f && ${4:-} == container-id &&
+                    $3 == '{{range .Mounts}}{{if eq .Name "gm-contract-mapping-evidence"}}{{.Name}}|{{.Destination}}|{{.RW}}{{println}}{{end}}{{end}}' ]] || return 1
                 if [[ $mode == split-mount ]]; then
-                    printf 'gm-contract-mapping-evidence|/else|true\ngm-other-mapping-evidence|/ev|true\n'
+                    printf 'gm-contract-mapping-evidence|/else|true\n'
                 else
                     printf 'gm-contract-mapping-evidence|/ev|true\n'
                 fi ;;

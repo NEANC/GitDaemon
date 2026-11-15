@@ -314,7 +314,10 @@ prepare_docker() {
             case "$format" in
                 *'gitdaemon.run'*) printf '%s\t%s\t%s\n' "$run" "$scenario" "$role" ;;
                 *'CreatedAt'*) printf 'created|local|/volumes/%s|gitdaemon.run=%s,\n' "$last" "$run" ;;
-                *'range .Mounts'*) printf 'gm-mtest-mapping-evidence|/ev|true\n' ;;
+                *'range .Mounts'*)
+                    [[ $kind == container && $role == evidence-verify && $last =~ ^[0-9a-f]{64}$ &&
+                        $format == '{{range .Mounts}}{{if eq .Name "gm-mtest-mapping-evidence"}}{{.Name}}|{{.Destination}}|{{.RW}}{{println}}{{end}}{{end}}' ]] || return 1
+                    printf 'gm-mtest-mapping-evidence|/ev|true\n' ;;
                 *'json .Mounts'*) printf '[{"Destination":"/ev","RW":true}]\n' ;;
                 *'State.Running'*) printf 'true\n' ;;
                 *'Name'*) printf '%s\n' "${name:-$last}" ;;
@@ -1839,7 +1842,10 @@ evidence_volume_contract_setup() {
                 printf 'payload-append\nuid=10001 gid=10001\nowner=10001:10001\nwrite=PASS\nfifo=PASS\n'
                 return "$EVIDENCE_START_RC"
                 ;;
-            *'range .Mounts'*) printf 'gm-mtest-mapping-evidence|/ev|true\n' ;;
+            *'range .Mounts'*)
+                [[ $1 == inspect && ${2:-} == -f && ${4:-} == created-4 &&
+                    $3 == '{{range .Mounts}}{{if eq .Name "gm-mtest-mapping-evidence"}}{{.Name}}|{{.Destination}}|{{.RW}}{{println}}{{end}}{{end}}' ]] || return 1
+                printf 'gm-mtest-mapping-evidence|/ev|true\n' ;;
             *'{{json .Mounts}}'*) printf '[{"Destination":"/ev","RW":true}]\n' ;;
             *) return 0 ;;
         esac
