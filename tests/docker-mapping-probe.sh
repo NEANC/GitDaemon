@@ -51,15 +51,19 @@ mapping_probe_run() {
 
 mapping_probe_check_ipam() { mapping_network_id_load >/dev/null; }
 mapping_probe_check_internal_peer() {
-    local peer attachment response
+    local peer attachment response rc=0 evidence=${4:-}
     [[ -n ${MP_U:-} && -n ${MP_P:-} && -n ${MP_NETWORK_NAME:-} ]] || return "$MAPPING_PROBE_FAILURE"
     peer=$(mapping_probe_container) || return "$MAPPING_PROBE_FAILURE"
     attachment=$(mapping_fixture_docker inspect -f '{{range $name,$net := .NetworkSettings.Networks}}{{$name}} {{$net.IPAddress}}{{end}}' "$peer") || return "$MAPPING_PROBE_FAILURE"
     [[ $attachment == "$MP_NETWORK_NAME $MP_P" ]] || return "$MAPPING_PROBE_FAILURE"
-    response=$(mapping_fixture_docker exec "$peer" curl --silent --show-error --fail \
+    [[ -d $evidence && ! -L $evidence ]] || return "$MAPPING_PROBE_FAILURE"
+    mapping_fixture_docker exec "$peer" curl --silent --show-error --fail \
         --connect-timeout 2 --max-time 10 --noproxy '*' \
         --resolve "$MAPPING_UPSTREAM_HOST:443:$MP_U" --cacert "$MAPPING_CLIENT_UPSTREAM_CA" \
-        "https://$MAPPING_UPSTREAM_HOST/health.txt") || return "$MAPPING_PROBE_FAILURE"
+        "https://$MAPPING_UPSTREAM_HOST/health.txt" > "$evidence/internal-peer.raw.log" 2>&1 || rc=$?
+    printf '%s\n' "$rc" > "$evidence/internal-peer.raw.exit" || return "$MAPPING_PROBE_FAILURE"
+    (( rc == 0 )) || return "$MAPPING_PROBE_FAILURE"
+    response=$(cat "$evidence/internal-peer.raw.log") || return "$MAPPING_PROBE_FAILURE"
     [[ $response == "$MAPPING_UPSTREAM_HEALTH" ]] || return "$MAPPING_PROBE_FAILURE"
 }
 mapping_probe_check_uid_ports() { return "$MAPPING_PROBE_FAILURE"; }

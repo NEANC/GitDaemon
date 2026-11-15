@@ -880,6 +880,7 @@ case "${1:-}" in
         mapping_probe_network=$(mapping_network_id_load) || exit 80
         mapping_ready "$IT_MAPPING_PROFILE" "$mapping_probe_network" "$MAPPING_GENERATION" || exit $?
         mapping_activate "$MAPPING_GENERATION" || exit $?
+        mapping_fixture_start "$IT_MAPPING_PROFILE" mapping-probe "$IT_PRODUCT_IMAGE" "$IT_TOOLS_IMAGE" || exit 80
         mapping_probe_run "$IT_MAPPING_PROFILE" "$IT_PRODUCT_IMAGE" "$IT_TOOLS_IMAGE" "$IT_EVIDENCE_DIR"
         ;;
     --live|--integration|--startup-integration)
