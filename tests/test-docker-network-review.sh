@@ -18,4 +18,19 @@ check_archive_mutation_detection() {
     printf 'archive mutation detection PASS\n'
 }
 
+check_contract_case_arguments() {
+    local argument rc
+    for argument in missing unknown; do
+        rc=0
+        if [[ $argument == missing ]]; then
+            bash "$HERE/test-docker-network.sh" --contract-case >/dev/null 2>&1 || rc=$?
+        else
+            bash "$HERE/test-docker-network.sh" --contract-case not-a-contract >/dev/null 2>&1 || rc=$?
+        fi
+        [[ $rc != 0 ]] || { printf 'FAIL: %s contract case accepted\n' "$argument"; return 1; }
+    done
+    printf 'contract case arguments PASS\n'
+}
+
 check_archive_mutation_detection
+check_contract_case_arguments

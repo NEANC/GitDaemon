@@ -797,6 +797,7 @@ STUB
         timeout_is_thirty_seconds)
             [[ ${MAPPING_CONTROL_TIMEOUT_SECONDS:-} == 30 ]]
             ;;
+        *) printf 'unknown contract case: %s\n' "$name" >&2; return 2 ;;
     esac
 }
 # 降权 runner 握手：登记 PID、等待启动许可、离开管理员私有工作目录。
@@ -847,7 +848,7 @@ runner_integration() {
 
 case "${1:-}" in
     --contracts) contracts ;;
-    --contract-case) contract_case "$2" ;;
+    --contract-case) [[ $# == 2 && -n $2 ]] || exit 2; contract_case "$2" ;;
     --mapping-fallback|--mapping-direct)
         # 单场景映射入口接线到集成入口：按所属场景设置 IT_MAPPING_SCENARIO，只运行对应场景。
         IT_MAPPING_SCENARIO=${1#--mapping-}
