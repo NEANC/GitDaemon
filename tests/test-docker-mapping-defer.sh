@@ -155,18 +155,30 @@ full_summary_producer_contract() {
 }
 
 integration_runner_judges_summary() {
-    local scratch failed=0 rc=0
+    local scratch failed=0 rc=0 k count
+    local -a slots=(mapping_fallback mapping_direct system_fallback system_direct
+        dns_negatives tls_negatives isolation_negatives)
     scratch=$(mktemp -d)
-    mkdir -p "$scratch/evidence/control"
+    mkdir -p "$scratch/evidence/control" "$scratch/producer"
     : > "$scratch/evidence/control/start"
+    FAILURES=0 FIXTURE_FAILURES=0
+    IT_DEFERRED=0 IT_PRIMARY_EXIT=0 IT_CLEANUP_EXIT=0 IT_RESIDUAL_COUNT=0
+    IT_SLOT_DONE=() IT_SLOT_FAIL=()
+    for k in "${slots[@]}"; do
+        case $k in dns_negatives) count=12 ;; tls_negatives) count=4 ;; isolation_negatives) count=5 ;; *) count=1 ;; esac
+        IT_SLOT_DONE[$k]=$count
+    done
+    IT_SLOT_DONE[mapping_direct]=2
+    integration_full_summary_write "$scratch/producer/mapping-business-summary.tsv" || return 1
+    grep -qx $'mapping_direct\tMISSING' "$scratch/producer/mapping-business-summary.tsv" || { printf 'FAIL 重复正例未生成 MISSING 汇总供 runner 消费\n'; return 1; }
     bash() {
         case "$1" in
             *test-docker-integration.sh)
-                if [[ ${INTEGRATION_VERDICT:-pass} == pass ]]; then
-                    full_summary_write "$IT_EVIDENCE_DIR/control/mapping-business-summary.tsv"
-                else
-                    full_summary_write "$IT_EVIDENCE_DIR/control/mapping-business-summary.tsv" drop mapping_direct
-                fi
+                case ${INTEGRATION_VERDICT:-pass} in
+                    pass) full_summary_write "$IT_EVIDENCE_DIR/control/mapping-business-summary.tsv" ;;
+                    drop) full_summary_write "$IT_EVIDENCE_DIR/control/mapping-business-summary.tsv" drop mapping_direct ;;
+                    duplicate) cp "$RUNNER_DUPLICATE_SUMMARY" "$IT_EVIDENCE_DIR/control/mapping-business-summary.tsv" ;;
+                esac
                 return 0
                 ;;
             *) command bash "$@" ;;
@@ -187,6 +199,14 @@ integration_runner_judges_summary() {
     printf 'RUNNER_FULL_REJECT rc=%s\n' "$rc"
     [[ $rc != 0 ]] || { printf 'FAIL runner accepted an incomplete summary\n'; failed=1; }
     ! grep -q 'MAPPING_FULL_ACCEPT=0' "$scratch/drop.out" || { printf 'FAIL runner announced final PASS\n'; failed=1; }
+    rc=0
+    INTEGRATION_VERDICT=duplicate RUNNER_DUPLICATE_SUMMARY=$scratch/producer/mapping-business-summary.tsv \
+        IT_EVIDENCE_DIR=$scratch/evidence IT_NETWORK_GUARD_READY=1 \
+        command bash "$HERE/test-docker-network.sh" --integration > "$scratch/duplicate.out" 2>&1 || rc=$?
+    printf 'RUNNER_DUPLICATE_REJECT rc=%s\n' "$rc"
+    [[ $rc != 0 ]] || { printf 'FAIL runner accepted a producer summary with duplicate-positive MISSING\n'; failed=1; }
+    grep -qx $'mapping_direct\tMISSING' "$scratch/evidence/control/mapping-business-summary.tsv" || { printf 'FAIL runner did not receive producer MISSING\n'; failed=1; }
+    ! grep -q 'MAPPING_FULL_ACCEPT=0' "$scratch/duplicate.out" || { printf 'FAIL runner announced final PASS\n'; failed=1; }
     rm -rf "$scratch"
     return "$failed"
 }
