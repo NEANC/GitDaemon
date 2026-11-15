@@ -304,6 +304,7 @@ prepare_docker() {
                 [[ -z $name ]] || printf '%s\n' "$id" > "$PREP_DIR/name-$name"
             else id=$last; fi
             printf '%s\t%s\t%s\t%s\t%s\n' "$kind" "$run" "$scenario" "$role" "$name" > "$PREP_DIR/object-$id"
+            if [[ $kind == container && $role == evidence-verify ]]; then printf '%s\n' "$id" > "$PREP_DIR/evidence-verify-id"; fi
             printf '%s\n' "$id"
             return 0 ;;
         inspect)
@@ -316,6 +317,7 @@ prepare_docker() {
                 *'CreatedAt'*) printf 'created|local|/volumes/%s|gitdaemon.run=%s,\n' "$last" "$run" ;;
                 *'range .Mounts'*)
                     [[ $kind == container && $role == evidence-verify && $last =~ ^[0-9a-f]{64}$ &&
+                        $last == "$(cat "$PREP_DIR/evidence-verify-id")" &&
                         $format == '{{range .Mounts}}{{if eq .Name "gm-mtest-mapping-evidence"}}{{.Name}}|{{.Destination}}|{{.RW}}{{println}}{{end}}{{end}}' ]] || return 1
                     printf 'gm-mtest-mapping-evidence|/ev|true\n' ;;
                 *'json .Mounts'*) printf '[{"Destination":"/ev","RW":true}]\n' ;;
@@ -368,6 +370,20 @@ prepare_docker() {
             return $? ;;
     esac
     return 1
+}
+
+# 同角色另一完整 ID 不得冒充本轮验证容器。
+evidence_verify_mount_requires_created_id() {
+    local first second format rc=0
+    PREP_DIR=$WORK/evidence-verify-id
+    mkdir -p "$PREP_DIR"
+    printf '0\n' > "$PREP_DIR/sequence"
+    first=$(prepare_docker create --label gitdaemon.run=mtest --label gitdaemon.scenario=mapping-probe --label gitdaemon.role=evidence-verify --name first-verify tools)
+    second=$(prepare_docker create --label gitdaemon.run=mtest --label gitdaemon.scenario=mapping-probe --label gitdaemon.role=evidence-verify --name second-verify tools)
+    format='{{range .Mounts}}{{if eq .Name "gm-mtest-mapping-evidence"}}{{.Name}}|{{.Destination}}|{{.RW}}{{println}}{{end}}{{end}}'
+    if prepare_docker inspect -f "$format" "$first" >/dev/null; then rc=1; fi
+    [[ $(prepare_docker inspect -f "$format" "$second") == 'gm-mtest-mapping-evidence|/ev|true' ]] || rc=1
+    return "$rc"
 }
 
 # 入口必须让证据验证容器沿用已校验场景，标签与账本保持一致。
@@ -2011,7 +2027,8 @@ proxy_restart_preserves_other_port
 relay_timeout_and_term_reap_children
 proxy_repeated_connections_work'
 
-MAPPING_EVIDENCE_VOLUME_TESTS='tls_setup_registers_evidence_before_upstream
+MAPPING_EVIDENCE_VOLUME_TESTS='evidence_verify_mount_requires_created_id
+tls_setup_registers_evidence_before_upstream
 evidence_volume_initialized_before_ev_mount
 evidence_volume_owner_is_10001
 evidence_volume_actual_write_required
