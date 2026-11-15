@@ -143,7 +143,27 @@ UID_SOCKET
     (( rc == 0 )) || return "$MAPPING_PROBE_FAILURE"
     return 0
 }
-mapping_probe_check_volume_owner() { mapping_evidence_volume_verify "$3"; }
+# 核验本代 ACK、冻结夹具与登记卷后，独立保存探针的实际写入/FIFO 原始结果。
+mapping_probe_check_volume_owner() {
+    local generation=${MAPPING_GENERATION:-${MAPPING_ASSERT_GENERATION:-}} ledger volume entry seq scenario role hash digest run evidence=${4:-}
+    [[ -n $generation && ${MAPPING_ACK_GENERATION:-} == "$generation" && -n ${MP_RUN_ID:-} ]] || return "$MAPPING_PROBE_FAILURE"
+    local MAPPING_ASSERT_GENERATION=$generation
+    mapping_fixture_state_load || return "$MAPPING_PROBE_FAILURE"
+    [[ $MPF_RUN_ID == "$MP_RUN_ID" && $MPF_SCENARIO == mapping-probe && $MPF_PRODUCT_IMAGE == "$2" && $MPF_TOOLS_IMAGE == "$3" ]] || return "$MAPPING_PROBE_FAILURE"
+    [[ -d $evidence && ! -L $evidence && ! -e $evidence/volume-owner.raw.log && ! -L $evidence/volume-owner.raw.log && ! -e $evidence/volume-owner.raw.log.tmp && ! -L $evidence/volume-owner.raw.log.tmp ]] || return "$MAPPING_PROBE_FAILURE"
+    ledger=$(resource_ledger_dir) || return "$MAPPING_PROBE_FAILURE"
+    volume=$(mapping_evidence_volume) || return "$MAPPING_PROBE_FAILURE"
+    resource_ledger_load "$ledger" || return "$MAPPING_PROBE_FAILURE"
+    entry=${RESOURCE_LEDGER_ACTIVE["volume|$volume"]:-}
+    [[ -n $entry ]] || return "$MAPPING_PROBE_FAILURE"
+    IFS='|' read -r seq scenario role hash digest run <<< "$entry"
+    [[ $scenario == mapping-probe && $role == evidence && $run == "$MP_RUN_ID" && -n $digest ]] || return "$MAPPING_PROBE_FAILURE"
+    RESOURCE_LEDGER_DIR=$ledger RESOURCE_RUN=$MP_RUN_ID resource_verify_object volume "$volume" mapping-probe evidence "$digest" || return "$MAPPING_PROBE_FAILURE"
+    mapping_evidence_volume_verify "$3" mapping-probe "$evidence/volume-owner.raw.log" || return "$MAPPING_PROBE_FAILURE"
+    grep -Fxq "run=$MP_RUN_ID" "$evidence/volume-owner.raw.log" && \
+        grep -Fxq 'scenario=mapping-probe' "$evidence/volume-owner.raw.log" && \
+        grep -Fxq "volume=$volume" "$evidence/volume-owner.raw.log" || return "$MAPPING_PROBE_FAILURE"
+}
 mapping_probe_check_dns() { return "$MAPPING_PROBE_FAILURE"; }
 mapping_probe_check_proxy_tls() { return "$MAPPING_PROBE_FAILURE"; }
 mapping_probe_check_upstream_tls() { return "$MAPPING_PROBE_FAILURE"; }
