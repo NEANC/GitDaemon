@@ -67,6 +67,7 @@ probe_contract_docker() {
                 '{{.Name}}') name=$(cut -f5 "$CASE_DIR/objects/$id"); printf '%s\n' "${name:-$id}" ;;
                 *gitdaemon.run*) cut -f1-3 "$CASE_DIR/objects/$id" ;;
                 '{{.State.Running}}') printf 'true\n' ;;
+                '{{range $name,$net := .NetworkSettings.Networks}}{{$name}} {{$net.IPAddress}}{{end}}') printf 'gm-mtest-m-net 140.82.112.10\n' ;;
                 '{{.CreatedAt}}|'*) printf 'created|local|/volumes/%s|labels\n' "$id" ;;
                 '{{json .Mounts}}') printf '[{"Destination":"/ev","RW":true}]\n' ;;
                 *) printf '{"id":"%s"}\n' "$id" ;;
@@ -79,12 +80,18 @@ probe_contract_docker() {
         start)
             id=${*: -1}
             network=$(cut -f4 "$CASE_DIR/objects/$id")
-            [[ $network == none || $network == gm-mtest-w-net ]] || { printf 'NETWORK_START\n' >> "$CASE_DIR/events"; return 98; }
+            [[ $network == none || $network == gm-mtest-w-net || $network == gm-mtest-m-net ]] || { printf 'NETWORK_START\n' >> "$CASE_DIR/events"; return 98; }
             role=$(cut -f3 "$CASE_DIR/objects/$id")
+            [[ ${CONTRACT_MODE:-} != fixture-fail || $role != probe ]] || return 42
             case "$role" in
                 evidence-image-check) printf '10001:10001\n' ;;
                 evidence-verify) printf 'owner=10001:10001\nwrite=PASS\nfifo=PASS\n' ;;
             esac
+            ;;
+        exec)
+            [[ ${1:-} == gm-mtest-probe && ${2:-} == curl ]] || return 98
+            [[ " $* " == *' --noproxy * '* && " $* " == *' --resolve github.com:443:140.82.112.11 '* ]] || return 98
+            printf 'mapping-upstream-ok\n'
             ;;
         rm) rm -f "$CASE_DIR/objects/${*: -1}" ;;
         *) printf 'UNEXPECTED %s\n' "$action" >> "$CASE_DIR/events"; return 98 ;;
@@ -200,13 +207,20 @@ probe_entry_case() {
     [[ ! -e $CASE_DIR/probe-summary.tsv && ! -e $CASE_DIR/probe-summary.tsv.tmp && ! -e $CASE_DIR/mapping-full-summary.tsv ]] || return 1
     ! grep -Eq 'NETWORK_START|UNEXPECTED' "$CASE_DIR/events" || return 1
     case "$mode" in
-        ready|wrong-ack|control-fail) grep -q '^READY ' "$CASE_DIR/events" || return 1 ;;
+        ready|fixture-fail|wrong-ack|control-fail) grep -q '^READY ' "$CASE_DIR/events" || return 1 ;;
         auth-fail) [[ ! -e $CASE_DIR/docker.log ]] || return 1 ;;
         prepare-fail) ! grep -q '^READY ' "$CASE_DIR/events" || return 1 ;;
     esac
     if [[ $mode == ready ]]; then
         [[ $(grep -Fc "start -a $(printf '%s' 'container:gm-mtest-evidence-verify' | sha256sum | cut -d' ' -f1)" "$CASE_DIR/docker.log") == 1 ]] || return 1
         [[ $(cat "$CASE_DIR/lifecycle") == $'prepare\nready\nactivate\nprobe' ]] || return 1
+        [[ -s $CASE_DIR/internal-peer.raw.log && -f $CASE_DIR/internal-peer.raw.exit ]] || return 1
+        [[ $(cat "$CASE_DIR/internal-peer.raw.log") == mapping-upstream-ok && $(cat "$CASE_DIR/internal-peer.raw.exit") == 0 ]] || return 1
+        grep -Fq 'exec gm-mtest-probe curl --silent --show-error --fail' "$CASE_DIR/docker.log" || return 1
+    elif [[ $mode == fixture-fail ]]; then
+        [[ $(cat "$CASE_DIR/lifecycle") == $'prepare\nready\nactivate' ]] || return 1
+        [[ ! -e $CASE_DIR/internal-peer.raw.log && ! -e $CASE_DIR/internal-peer.raw.exit ]] || return 1
+        ! grep -Fq 'exec gm-mtest-probe' "$CASE_DIR/docker.log" || return 1
     elif [[ $mode == wrong-ack || $mode == control-fail ]]; then
         [[ $(cat "$CASE_DIR/lifecycle") == $'prepare\nready' ]] || return 1
     fi
@@ -253,7 +267,7 @@ for spec in container:evidence-verify:gm-mtest-evidence-verify network:witness-n
     ( probe_docker_identity_case "$kind" "$role" "$name" ) || { printf 'IDENTITY RED %s\n' "$spec"; failed=1; }
 done
 ( probe_docker_filter_case ) || { printf 'FILTER RED\n'; failed=1; }
-for spec in ready:80 wrong-ack:65 control-fail:42 prepare-fail:80 auth-fail:77; do
+for spec in ready:80 fixture-fail:80 wrong-ack:65 control-fail:42 prepare-fail:80 auth-fail:77; do
     ( probe_entry_case "${spec%:*}" "${spec#*:}" ) || failed=1
 done
 ( probe_unimplemented_checks ) || failed=1

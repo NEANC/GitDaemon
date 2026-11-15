@@ -35,7 +35,8 @@ mapping_probe_run() {
     mkdir -p "$evidence" || return "$MAPPING_PROBE_FAILURE"
     summary=$evidence/probe-summary.tsv
     [[ ! -e $summary ]] || return "$MAPPING_PROBE_FAILURE"
-    : > "$summary.tmp" || return "$MAPPING_PROBE_FAILURE"
+    [[ ! -e $summary.tmp && ! -L $summary.tmp ]] || return "$MAPPING_PROBE_FAILURE"
+    ( set -C; : > "$summary.tmp" ) || return "$MAPPING_PROBE_FAILURE"
     for key in $MAPPING_PROBE_KEYS; do
         "mapping_probe_check_$key" "$profile" "$product_image" "$tools_image" "$evidence" || rc=$?
         if (( rc != 0 )); then

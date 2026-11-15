@@ -46,8 +46,28 @@ probe_requires_guard_handshake() {
     [[ $rc == 77 && ! -e $dir/probe-summary.tsv ]]
 }
 
+probe_rejects_existing_summary_tmp() {
+    local dir kind key rc target
+    for kind in file symlink dangling; do
+        dir=$(mktemp -d)
+        target=$dir/target
+        printf 'untouched\n' > "$target"
+        case "$kind" in
+            file) printf 'untouched\n' > "$dir/probe-summary.tsv.tmp" ;;
+            symlink) ln -s "$target" "$dir/probe-summary.tsv.tmp" ;;
+            dangling) ln -s "$dir/missing" "$dir/probe-summary.tsv.tmp" ;;
+        esac
+        for key in $MAPPING_PROBE_KEYS; do eval "mapping_probe_check_$key() { printf '%s\\n' '$key' >> '$dir/order'; }"; done
+        rc=0
+        mapping_probe_run profile product tools "$dir" || rc=$?
+        [[ $rc == 80 && ! -e $dir/order && ! -e $dir/probe-summary.tsv ]] || return 1
+        [[ $(cat "$target") == untouched ]] || return 1
+        [[ -L $dir/probe-summary.tsv.tmp || $(cat "$dir/probe-summary.tsv.tmp") == untouched ]] || return 1
+    done
+}
+
 failed=0
-for name in probe_runs_all_required_checks probe_failure_stops_next_check probe_missing_tool_returns_80 probe_never_writes_full_summary probe_requires_guard_handshake; do
+for name in probe_runs_all_required_checks probe_failure_stops_next_check probe_missing_tool_returns_80 probe_never_writes_full_summary probe_requires_guard_handshake probe_rejects_existing_summary_tmp; do
     rc=0
     ( IT_NETWORK_GUARD_READY=1 MAPPING_ACK_GENERATION=generation-1 "$name" ) || rc=$?
     printf '%s EXIT=%s\n' "$name" "$rc"
