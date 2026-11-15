@@ -205,6 +205,20 @@ for row in 'cross-network host-input 19420' 'host-published dns-udp udp' 'host-i
     read -r key other receiver <<< "$row"
     receiver_wrong_growth_case "$key" "$other" "$receiver" || { printf 'FAIL receiver-wrong-%s-from-%s\n' "$key" "$other"; failed=1; }
 done
+for key in cross-network host-published host-input dns-udp dns-tcp; do
+    for other in cross-network host-input dns-udp dns-tcp; do
+        case "$key:$other" in
+            cross-network:cross-network|host-published:cross-network|host-input:host-input|dns-udp:dns-udp|dns-tcp:dns-tcp) continue ;;
+        esac
+        case "$other" in
+            cross-network) receiver=19419 ;;
+            host-input) receiver=19420 ;;
+            dns-udp) receiver=udp ;;
+            dns-tcp) receiver=tcp ;;
+        esac
+        receiver_wrong_growth_case "$key" "$other" "$receiver" || { printf 'FAIL other-target-only-%s-from-%s\n' "$key" "$other"; failed=1; }
+    done
+done
 shared_target_case || { printf 'FAIL shared-target\n'; failed=1; }
 dns_tcp_case $';; communications error to 172.30.244.53#53: timed out\n;; no servers could be reached\n;; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 10' 80 || { printf 'FAIL dns-tcp-mixed-error\n'; failed=1; }
 dns_tcp_case $';; communications error to 172.30.244.53#53: timed out\n;; no servers could be reached' 0 || { printf 'FAIL dns-tcp-timeout\n'; failed=1; }
