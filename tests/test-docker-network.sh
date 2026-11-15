@@ -696,9 +696,9 @@ STUB
                     }
                     guard_mapping_ready_activate() { return 0; }
                     guard_mapping_generation() { return 0; }
-                    guard_mapping_snapshot() { return 0; }
+                    guard_mapping_snapshot() { [[ $5 == host-input ]]; }
                     guard_mapping_release() { return 0; }
-                    guard_mapping_request_handle "$action" generation-1 net-1 profile nonce-1 || return 1
+                    guard_mapping_request_handle "$action" generation-1 net-1 profile nonce-1 host-input || return 1
                     [[ $(cat "$E/control/ack-1") == 'nonce-1 generation-1' ]] || return 1
                     grep -Eq '^-h 0:10001 .*/\.ack-1\.[^/]+$' "$owners" || return 1
                     grep -Eq '^640 .*/\.ack-1\.[^/]+$' "$modes" || return 1
