@@ -6,9 +6,10 @@ source "$HERE/docker-validation-environment.sh"
 # 运行真实 guard 入口；仅替换授权宿主、Docker、su 与规则等外部边界。
 contract_guard_driver() {
     source "$HERE/docker-network-guard.sh"
-    if [[ ! -d $HERE/../.git && ! -e $HERE/../input-git-state.txt ]]; then
-        printf 'archived contract source\n' > "$HERE/../input-git-state.txt"
-    fi
+    mkdir "$SCRATCH/source"
+    cp -R "$HERE/../tests" "$SCRATCH/source/tests"
+    cp "$HERE/../Dockerfile" "$HERE/../compose.yml" "$SCRATCH/source/"
+    printf 'archived contract source\n' > "$SCRATCH/source/input-git-state.txt"
     id() { if [[ $# == 1 ]]; then printf '0\n'; else printf '10001\n'; fi; }
     ip() { [[ $* != '-4 addr show' ]] || printf 'inet 192.168.10.9/24\n'; return 0; }
     chown() { return 0; }
@@ -35,12 +36,12 @@ contract_guard_driver() {
     set -T
     # DEBUG 在实际命令执行前同步送 TERM，精确命中调用成功后及后台 PID 登记前。
     trap 'if [[ $BASHPID == "${driver_pid:-}" && ${injected:-1} == 0 ]]; then case "$WINDOW:$BASH_COMMAND" in rule:OWN_RULES+=*|chain:OWN_CHAINS+=*|spawn:CHILD=*) injected=1; kill -TERM "$BASHPID" ;; esac; fi' DEBUG
-    guard_main --run-id timing --evidence-dir "$SCRATCH/evidence" --source-dir "$(cd "$HERE/.." && pwd)" --runner-user gmtest --mode probe --product-image product --tools-image tools
+    guard_main --run-id timing --evidence-dir "$SCRATCH/evidence" --source-dir "$SCRATCH/source" --runner-user gmtest --mode probe --product-image product --tools-image tools
 }
 # 契约通过替身记录外部边界，断言实际函数行为而不是搜索源码。
 contracts() {
     local failed=0 name rc
-    for name in guard_missing_blocks_start subnet_conflict_preserves_existing secondary_network_rejected cleanup_preserves_primary_status cleanup_writes_recovery_binding interrupt_removes_owned_rules cleanup_failure_keeps_isolation preflight_query_failure_blocks_start conditional_library_failure_stops counter_evidence_rejects_invalid reusable_generation_dns_contract independent_status_capture mapping_entry_mode_dispatch single_mapping_entry_runs_one_scenario full_binds_mapping_group runner_checks_manifest_and_socket secondary_integration_binds_private_endpoint secondary_runner_revalidates_before_integration integration_process_loads_own_binding bound_integration_empty_endpoint_rejected mapping_state_write_rejects_replaceable_leaf mapping_state_write_rejects_generation_parent_replacement mapping_state_is_runner_readonly_and_readable mapping_ack_rejects_preexisting_targets mapping_ack_is_runner_readonly_and_readable mapping_ack_rechecks_control_identity mapping_actions_consume_real_ack_publisher full_dispatches_mapping_control full_mapping_ready_uses_safe_state_handler mapping_sequence_order_is_closed stale_ready_rejected release_verifies_ledger_and_endpoint release_failure_retains_active_rules release_success_marks_released timeout_is_thirty_seconds; do
+    for name in guard_missing_blocks_start archived_source_is_readonly subnet_conflict_preserves_existing secondary_network_rejected cleanup_preserves_primary_status cleanup_writes_recovery_binding interrupt_removes_owned_rules cleanup_failure_keeps_isolation preflight_query_failure_blocks_start conditional_library_failure_stops counter_evidence_rejects_invalid reusable_generation_dns_contract independent_status_capture mapping_entry_mode_dispatch single_mapping_entry_runs_one_scenario full_binds_mapping_group runner_checks_manifest_and_socket secondary_integration_binds_private_endpoint secondary_runner_revalidates_before_integration integration_process_loads_own_binding bound_integration_empty_endpoint_rejected mapping_state_write_rejects_replaceable_leaf mapping_state_write_rejects_generation_parent_replacement mapping_state_is_runner_readonly_and_readable mapping_ack_rejects_preexisting_targets mapping_ack_is_runner_readonly_and_readable mapping_ack_rechecks_control_identity mapping_actions_consume_real_ack_publisher full_dispatches_mapping_control full_mapping_ready_uses_safe_state_handler mapping_sequence_order_is_closed stale_ready_rejected release_verifies_ledger_and_endpoint release_failure_retains_active_rules release_success_marks_released timeout_is_thirty_seconds; do
         rc=0
         ( contract_case "$name" ) || rc=$?
         printf '%s EXIT=%s\n' "$name" "$rc"
@@ -55,6 +56,22 @@ contract_case() {
     source "$HERE/docker-network-guard.sh"
     source "$HERE/docker-network-fixture.sh"
     case "$name" in
+        archived_source_is_readonly)
+            local WINDOW=exit7 SCRATCH actual=0
+            SCRATCH=$(mktemp -d "$HOME/gd-network-contract.XXXXXXXX")
+            mkdir "$SCRATCH/archive"
+            cp -R "$HERE/../tests" "$SCRATCH/archive/tests"
+            cp "$HERE/../Dockerfile" "$HERE/../compose.yml" "$SCRATCH/archive/"
+            HERE=$SCRATCH/archive/tests
+            chmod -R a-w "$SCRATCH/archive"
+            export HERE WINDOW SCRATCH
+            export -f contract_guard_driver
+            bash -c contract_guard_driver > "$SCRATCH/output" 2>&1 || actual=$?
+            [[ $actual == 7 && ! -e $SCRATCH/archive/input-git-state.txt ]] || { printf 'archive source modified or guard failed: exit=%s evidence=%s\n' "$actual" "$SCRATCH"; return 1; }
+            grep -qx 'archived contract source' "$SCRATCH/evidence/git-state.txt" || return 1
+            chmod -R u+w "$SCRATCH/archive"
+            rm -rf "$SCRATCH"
+            ;;
         guard_missing_blocks_start)
             unset IT_NETWORK_GUARD_READY
             docker() { calls=$((calls + 1)); }
@@ -827,6 +844,7 @@ runner_integration() {
 
 case "${1:-}" in
     --contracts) contracts ;;
+    --contract-case) contract_case "$2" ;;
     --mapping-fallback|--mapping-direct)
         # 单场景映射入口接线到集成入口：按所属场景设置 IT_MAPPING_SCENARIO，只运行对应场景。
         IT_MAPPING_SCENARIO=${1#--mapping-}
