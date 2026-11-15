@@ -57,19 +57,22 @@ contract_case() {
     source "$HERE/docker-network-fixture.sh"
     case "$name" in
         archived_source_is_readonly)
-            local WINDOW=exit7 SCRATCH actual=0
+            local WINDOW=exit7 SCRATCH actual=0 before after
             SCRATCH=$(mktemp -d "$HOME/gd-network-contract.XXXXXXXX")
             mkdir "$SCRATCH/archive"
             cp -R "$HERE/../tests" "$SCRATCH/archive/tests"
             cp "$HERE/../Dockerfile" "$HERE/../compose.yml" "$SCRATCH/archive/"
+            before=$(cd "$SCRATCH/archive" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
             HERE=$SCRATCH/archive/tests
             chmod -R a-w "$SCRATCH/archive"
             export HERE WINDOW SCRATCH
             export -f contract_guard_driver
             bash -c contract_guard_driver > "$SCRATCH/output" 2>&1 || actual=$?
-            [[ $actual == 7 && ! -e $SCRATCH/archive/input-git-state.txt ]] || { printf 'archive source modified or guard failed: exit=%s evidence=%s\n' "$actual" "$SCRATCH"; return 1; }
+            after=$(cd "$SCRATCH/archive" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
+            [[ $actual == 7 && $before == "$after" ]] || { printf 'archive source modified or guard failed: exit=%s evidence=%s\n' "$actual" "$SCRATCH"; return 1; }
             grep -qx 'archived contract source' "$SCRATCH/evidence/git-state.txt" || return 1
             chmod -R u+w "$SCRATCH/archive"
+            chmod -R u+w "$SCRATCH/source"
             rm -rf "$SCRATCH"
             ;;
         guard_missing_blocks_start)
