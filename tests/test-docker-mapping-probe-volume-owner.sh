@@ -65,7 +65,7 @@ volume_helper_case() (
         case $1 in
             inspect)
                 if [[ $mode == split-mount ]]; then
-                    printf 'gm-contract-mapping-evidence|/else|false\n'
+                    printf 'gm-contract-mapping-evidence|/else|true\ngm-other-mapping-evidence|/ev|true\n'
                 else
                     printf 'gm-contract-mapping-evidence|/ev|true\n'
                 fi ;;

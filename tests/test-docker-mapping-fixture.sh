@@ -314,6 +314,7 @@ prepare_docker() {
             case "$format" in
                 *'gitdaemon.run'*) printf '%s\t%s\t%s\n' "$run" "$scenario" "$role" ;;
                 *'CreatedAt'*) printf 'created|local|/volumes/%s|gitdaemon.run=%s,\n' "$last" "$run" ;;
+                *'range .Mounts'*) printf 'gm-mtest-mapping-evidence|/ev|true\n' ;;
                 *'json .Mounts'*) printf '[{"Destination":"/ev","RW":true}]\n' ;;
                 *'State.Running'*) printf 'true\n' ;;
                 *'Name'*) printf '%s\n' "${name:-$last}" ;;
@@ -1835,9 +1836,10 @@ evidence_volume_contract_setup() {
                 return "$EVIDENCE_START_RC"
                 ;;
             'start -a created-4')
-                printf 'uid=10001 gid=10001\nowner=10001:10001\nwrite=PASS\nfifo=PASS\n'
+                printf 'payload-append\nuid=10001 gid=10001\nowner=10001:10001\nwrite=PASS\nfifo=PASS\n'
                 return "$EVIDENCE_START_RC"
                 ;;
+            *'range .Mounts'*) printf 'gm-mtest-mapping-evidence|/ev|true\n' ;;
             *'{{json .Mounts}}'*) printf '[{"Destination":"/ev","RW":true}]\n' ;;
             *) return 0 ;;
         esac
