@@ -51,6 +51,22 @@ receiver_growth_case() (
     mapping_witness_growth "$wb" "$wa" "$key"
 )
 
+# 验证目标规则新增但仅其他接收键增长时，真实见证增长判定拒绝该目标。
+receiver_wrong_growth_case() (
+    local key=$1 other=$2 receiver=$3 before=$WORK/wrong-$1-before after=$WORK/wrong-$1-after cb ca wb wa
+    snapshot_write "$before.rules" "$key" 0
+    snapshot_write "$after.rules" "$key" 1
+    witness_write "$before.witness" "$receiver" 0
+    witness_write "$after.witness" "$receiver" 1
+    cb=$(mapping_count "$before.rules" "$WORK/profile" "$key") || return 1
+    ca=$(mapping_count "$after.rules" "$WORK/profile" "$key") || return 1
+    wb=$(mapping_witness "$before.witness") || return 1
+    wa=$(mapping_witness "$after.witness") || return 1
+    [[ $cb == 0 && $ca == 1 && $wb != "$wa" ]] || return 1
+    mapping_witness_growth "$wb" "$wa" "$other" || return 1
+    ! mapping_witness_growth "$wb" "$wa" "$key"
+)
+
 shared_target_case() (
     local before=$WORK/shared-target-before after=$WORK/shared-target-after wb wa cb ca hb ha
     snapshot_write "$before.rules" cross-network 0 host-published 0
@@ -184,6 +200,10 @@ done
 for row in 'cross-network 19419' 'host-published 19419' 'host-input 19420' 'dns-udp udp' 'dns-tcp tcp'; do
     read -r key receiver <<< "$row"
     receiver_growth_case "$key" "$receiver" || { printf 'FAIL receiver-%s\n' "$key"; failed=1; }
+done
+for row in 'cross-network host-input 19420' 'host-published dns-udp udp' 'host-input cross-network 19419' 'dns-udp dns-tcp tcp' 'dns-tcp host-input 19420'; do
+    read -r key other receiver <<< "$row"
+    receiver_wrong_growth_case "$key" "$other" "$receiver" || { printf 'FAIL receiver-wrong-%s-from-%s\n' "$key" "$other"; failed=1; }
 done
 shared_target_case || { printf 'FAIL shared-target\n'; failed=1; }
 dns_tcp_case $';; communications error to 172.30.244.53#53: timed out\n;; no servers could be reached\n;; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 10' 80 || { printf 'FAIL dns-tcp-mixed-error\n'; failed=1; }
