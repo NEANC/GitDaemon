@@ -242,18 +242,34 @@ scenario_runs_sync() (
 )
 
 integration_dispatches_missing_map() (
-    local kind=$1 rc=0
+    local kind=$1 name rc=0
     IT_EVIDENCE_DIR=$WORK/integration-$kind
     mkdir -p "$IT_EVIDENCE_DIR/control"
+    IT_CONTROL_DIR=$IT_EVIDENCE_DIR/control
+    local GUARD_RUNNER_MANIFEST=$IT_EVIDENCE_DIR/manifest MAPPING_MANIFEST=$IT_EVIDENCE_DIR/manifest VE_RUN_ID=$IT_RUN_ID
+    printf 'manifest\n' > "$GUARD_RUNNER_MANIFEST"
+    sha256sum "$GUARD_RUNNER_MANIFEST" > "$IT_EVIDENCE_DIR/inputs.sha256"
+    sha256sum "$IT_EVIDENCE_DIR/inputs.sha256" | cut -d' ' -f1 > "$IT_EVIDENCE_DIR/inputs.sha256.digest"
+    mapping_scenario_input_facts() { printf '0 644\n'; }
     IT_NEGATIVE_SEEN=()
     integration_slot_record() { return 0; }
     mapping_negative_run() {
         [[ $1 == missing-map && $2 == "$kind" ]] || return 80
         printf '%s\n' "$*" > "$IT_EVIDENCE_DIR/called"
-        return 0
+        return 80
     }
+    for name in inputs.sha256 inputs.sha256.digest; do
+        mv "$IT_EVIDENCE_DIR/$name" "$IT_EVIDENCE_DIR/$name.saved"
+        IT_NEGATIVE_SEEN=()
+        FIXTURE_FAILURES=0
+        check_mapping_negative "missing map $kind" "missing-map/$kind" "$kind" || return 1
+        [[ ! -e $IT_EVIDENCE_DIR/called && ${IT_NEGATIVE_SEEN[missing-map/$kind]:-} == 1 && $FIXTURE_FAILURES == 1 ]] || return 1
+        mv "$IT_EVIDENCE_DIR/$name.saved" "$IT_EVIDENCE_DIR/$name"
+    done
+    IT_NEGATIVE_SEEN=()
+    FIXTURE_FAILURES=0
     check_mapping_negative "missing map $kind" "missing-map/$kind" "$kind" || rc=$?
-    [[ $rc == 0 && -f $IT_EVIDENCE_DIR/called && $(cat "$IT_EVIDENCE_DIR/called") == "missing-map $kind $IT_EVIDENCE_DIR/control/mapping-neg-missing-map-$kind" ]]
+    [[ $rc == 0 && -f $IT_EVIDENCE_DIR/called && $(cat "$IT_EVIDENCE_DIR/called") == "missing-map $kind $IT_EVIDENCE_DIR/control/mapping-neg-missing-map-$kind" && ${IT_NEGATIVE_SEEN[missing-map/$kind]:-} == 1 && $FIXTURE_FAILURES == 1 && ! -e $IT_EVIDENCE_DIR/control/mapping-negative-matrix.tsv ]]
 )
 
 failed=0
