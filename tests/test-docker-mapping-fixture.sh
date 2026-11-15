@@ -183,7 +183,7 @@ RUNNER
     setsid() { "$@"; }
     export -f docker resource_docker
     guard_main --run-id mtest --evidence-dir "$SCRATCH/evidence" \
-        --source-dir "$(cd "$HERE/.." && pwd)" --runner-user gmtest --mode mapping-probe \
+        --source-dir "$SCRATCH/source" --runner-user gmtest --mode mapping-probe \
         --product-image product --tools-image tools --environment-manifest "$SCRATCH/env.tsv" \
         --offline-attestation "$SCRATCH/att" --mapping-profile "$SCRATCH/profile.tsv"
 }
@@ -195,6 +195,11 @@ mapping_requires_ready() {
         SCRATCH=$(mktemp -d /home/gmtest/gm-mapping-ready.XXXXXXXX)
         iteration_failed=0
         chmod 755 "$SCRATCH"
+        mkdir "$SCRATCH/source"
+        ln -s "$HERE" "$SCRATCH/source/tests"
+        ln -s "$HERE/../Dockerfile" "$SCRATCH/source/Dockerfile"
+        ln -s "$HERE/../compose.yml" "$SCRATCH/source/compose.yml"
+        printf '%s\n' 'HEAD fixture network READY' > "$SCRATCH/source/input-git-state.txt"
         profile_write "$SCRATCH/profile.tsv"
         MAPPING_SHA=$(sha256sum "$SCRATCH/profile.tsv" | cut -d' ' -f1)
         MAPPING_NETID=netid-abc
