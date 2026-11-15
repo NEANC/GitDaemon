@@ -5,7 +5,9 @@ source "$HERE/docker-mapping-probe.sh"
 
 # 用冻结状态与模拟的 Docker inspect 输出覆盖网络身份和创建约束。
 ipam_case() (
-    local mode=$1 expected=$2 rc=0 actual
+    local mode=$1 expected=$2 rc=0 actual scenario=mapping
+    [[ $mode != probe-label && $mode != probe-wrong-scenario ]] || scenario=mapping-probe
+    MPF_SCENARIO=$scenario
     MP_RUN_ID=contract MP_NETWORK_NAME=gm-contract-m-net MP_CIDR=172.30.240.0/24 MP_GATEWAY=172.30.240.1 MP_BRIDGE=mcontract
     MAPPING_LEDGER_SCENARIO=mapping MAPPING_LEDGER_ROLE=network
     validation_docker() { return 80; }
@@ -13,8 +15,9 @@ ipam_case() (
     mapping_fixture_docker() {
         [[ $1 == network && $2 == inspect && $3 == -f && $5 == "$(printf '%064d' 1)" ]] || return 80
         [[ $4 == '{{.Id}}|{{.Name}}|{{.Internal}}|{{.EnableIPv6}}|{{range .IPAM.Config}}{{.Subnet}}|{{.Gateway}}{{end}}|{{index .Options "com.docker.network.bridge.name"}}|{{index .Labels "gitdaemon.run"}}|{{index .Labels "gitdaemon.scenario"}}|{{index .Labels "gitdaemon.role"}}' ]] || return 80
-        actual="$(printf '%064d' 1)|gm-contract-m-net|true|false|172.30.240.0/24|172.30.240.1|mcontract|contract|mapping|network"
+        actual="$(printf '%064d' 1)|gm-contract-m-net|true|false|172.30.240.0/24|172.30.240.1|mcontract|contract|$scenario|network"
         case "$mode" in
+            probe-wrong-scenario) actual=${actual/\|mapping-probe\|network/\|mapping\|network} ;;
             missing) return 1 ;;
             wrong-id) actual="$(printf '%064d' 2)|${actual#*|}" ;;
             wrong-name) actual=${actual/gm-contract-m-net/other-net} ;;
@@ -34,7 +37,7 @@ ipam_case() (
 )
 
 failed=0
-for spec in ok:0 missing:80 wrong-id:80 wrong-name:80 wrong-run:80 wrong-scenario:80 wrong-role:80 non-internal:80 ipv6-enabled:80 wrong-subnet:80 wrong-gateway:80 wrong-bridge:80; do
+for spec in ok:0 probe-label:0 probe-wrong-scenario:80 missing:80 wrong-id:80 wrong-name:80 wrong-run:80 wrong-scenario:80 wrong-role:80 non-internal:80 ipv6-enabled:80 wrong-subnet:80 wrong-gateway:80 wrong-bridge:80; do
     ipam_case "${spec%:*}" "${spec#*:}" || { printf 'FAIL ipam %s\n' "$spec"; failed=1; }
 done
 
