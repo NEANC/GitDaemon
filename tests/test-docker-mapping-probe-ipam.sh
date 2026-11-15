@@ -7,9 +7,12 @@ source "$HERE/docker-mapping-probe.sh"
 ipam_case() (
     local mode=$1 expected=$2 rc=0 actual scenario=mapping-probe
     MPF_SCENARIO=mapping-probe MPF_RUN_ID=contract
+    MAPPING_GENERATION=g-current MAPPING_ACK_GENERATION=g-current
     MP_RUN_ID=contract MP_NETWORK_NAME=gm-contract-m-net MP_CIDR=172.30.240.0/24 MP_GATEWAY=172.30.240.1 MP_BRIDGE=mcontract
     [[ $mode != mutable-scenario ]] || MPF_SCENARIO=mapping
+    [[ $mode != empty-fixture-scenario ]] || MPF_SCENARIO=''
     [[ $mode != wrong-profile-run ]] || MP_RUN_ID=other
+    [[ $mode != mismatched-ack ]] || MAPPING_ACK_GENERATION=g-old
     [[ $mode != missing-fixture-run && $mode != load-fixture-run ]] || MPF_RUN_ID=''
     mapping_fixture_state_load() {
         [[ $mode != unreadable-fixture-state ]] || return 1
@@ -29,6 +32,8 @@ ipam_case() (
             empty-facts) actual='' ;;
             truncated-facts) actual=${actual%|*} ;;
             empty-run-label) actual=${actual/\|contract\|mapping-probe\|network/\|\|mapping-probe\|network} ;;
+            empty-role-label) actual=${actual/%\|network/\|} ;;
+            missing-role-column) actual=${actual%|*} ;;
             wrong-id) actual="$(printf '%064d' 2)|${actual#*|}" ;;
             wrong-name) actual=${actual/gm-contract-m-net/other-net} ;;
             wrong-run) actual=${actual/\|contract\|mapping-probe\|network/\|other\|mapping-probe\|network} ;;
@@ -47,13 +52,39 @@ ipam_case() (
 )
 
 failed=0
-for spec in ok:0 probe-wrong-scenario:1 missing:80 empty-facts:80 truncated-facts:80 empty-run-label:80 wrong-id:1 wrong-name:1 wrong-run:1 wrong-scenario:1 wrong-role:1 non-internal:1 ipv6-enabled:1 wrong-subnet:1 wrong-gateway:1 wrong-bridge:1; do
+for spec in ok:0 probe-wrong-scenario:1 missing:80 empty-facts:80 truncated-facts:80 empty-run-label:80 empty-role-label:80 missing-role-column:80 wrong-id:1 wrong-name:1 wrong-run:1 wrong-scenario:1 wrong-role:1 non-internal:1 ipv6-enabled:1 wrong-subnet:1 wrong-gateway:1 wrong-bridge:1; do
     ipam_case "${spec%:*}" "${spec#*:}" || { printf 'FAIL ipam %s\n' "$spec"; failed=1; }
 done
 
 # 即使夹具状态被改写，探针也只接受档案所属的本轮网络。
-for spec in mutable-scenario:0 wrong-profile-run:80 missing-fixture-run:80 load-fixture-run:0 unreadable-fixture-state:80 missing-network-id:80; do
+for spec in mutable-scenario:80 empty-fixture-scenario:80 mismatched-ack:80 wrong-profile-run:80 missing-fixture-run:80 load-fixture-run:0 unreadable-fixture-state:80 missing-network-id:80; do
     ipam_case "${spec%:*}" "${spec#*:}" || { printf 'FAIL ipam %s\n' "$spec"; failed=1; }
+done
+
+# 旧断言代次不得抢占当前网络/ACK；ACK 缺失则拒绝读取网络身份。
+ipam_generation_case() (
+    local mode=$1 expected=$2 rc=0 root
+    root=$(mktemp -d)
+    trap 'rm -rf "$root"' EXIT
+    source "$HERE/docker-mapping-fixture.sh"
+    IT_CONTROL_DIR=$root MAPPING_ASSERT_GENERATION=g-old MAPPING_GENERATION=g-current MAPPING_ACK_GENERATION=g-current
+    MP_RUN_ID=contract MP_NETWORK_NAME=gm-contract-m-net MP_CIDR=172.30.240.0/24 MP_GATEWAY=172.30.240.1 MP_BRIDGE=mcontract
+    MPF_RUN_ID=contract MPF_SCENARIO=mapping-probe
+    [[ $mode != stale-ack ]] || MAPPING_ACK_GENERATION=g-old
+    [[ $mode != no-ack ]] || MAPPING_ACK_GENERATION=''
+    mkdir -p "$root/generations/g-old" "$root/generations/g-current"
+    printf 'network_id\t%064d\n' 2 > "$root/generations/g-old/mapping-network.tsv"
+    printf 'network_id\t%064d\n' 1 > "$root/generations/g-current/mapping-network.tsv"
+    printf 'run_id\tcontract\nscenario\tmapping-probe\nproduct_image\tproduct\ntools_image\ttools\nupstream_ip\t172.30.240.11\n' > "$root/generations/g-current/mapping-fixture.tsv"
+    validation_docker() {
+        [[ $1 == network && $2 == inspect && $5 == "$(printf '%064d' 1)" ]] || return 80
+        printf '%064d|gm-contract-m-net|true|false|172.30.240.0/24|172.30.240.1|mcontract|contract|mapping-probe|network\n' 1
+    }
+    mapping_probe_check_ipam || rc=$?
+    [[ $rc == "$expected" ]]
+)
+for spec in current:0 stale-ack:80 no-ack:80; do
+    ipam_generation_case "${spec%:*}" "${spec#*:}" || { printf 'FAIL ipam generation %s\n' "$spec"; failed=1; }
 done
 
 # 网络创建参数必须包含冻结网关，不接触任何 Docker 端点。
@@ -80,6 +111,7 @@ network_create_gateway_case || { printf 'FAIL network create frozen gateway\n'; 
 ipam_requires_validation_docker() (
     source "$HERE/docker-mapping-fixture.sh"
     MP_RUN_ID=contract MP_NETWORK_NAME=gm-contract-m-net MP_CIDR=172.30.240.0/24
+    MAPPING_GENERATION=g-current MAPPING_ACK_GENERATION=g-current
     MP_GATEWAY=172.30.240.1 MP_BRIDGE=mcontract
     mapping_network_id_load() { printf '%064d\n' 1; }
     local rc=0 called

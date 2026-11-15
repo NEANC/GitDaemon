@@ -53,16 +53,19 @@ mapping_probe_run() {
 # 按冻结 ID 在受验证的 Docker 端点核对网络身份与创建约束。
 mapping_probe_check_ipam() {
     local id facts field
+    local MAPPING_ASSERT_GENERATION=${MAPPING_GENERATION:-${MAPPING_ASSERT_GENERATION:-}}
     local -a fields
+    [[ -n $MAPPING_ASSERT_GENERATION && ${MAPPING_ACK_GENERATION:-} == "$MAPPING_ASSERT_GENERATION" ]] || return "$MAPPING_PROBE_FAILURE"
     [[ -n ${MP_RUN_ID:-} && -n ${MP_NETWORK_NAME:-} && -n ${MP_CIDR:-} && -n ${MP_GATEWAY:-} && -n ${MP_BRIDGE:-} ]] || return "$MAPPING_PROBE_FAILURE"
     mapping_fixture_state_load || return "$MAPPING_PROBE_FAILURE"
-    [[ -n ${MPF_RUN_ID:-} && $MPF_RUN_ID == "$MP_RUN_ID" ]] || return "$MAPPING_PROBE_FAILURE"
+    [[ -n ${MPF_RUN_ID:-} && $MPF_RUN_ID == "$MP_RUN_ID" && ${MPF_SCENARIO:-} == mapping-probe ]] || return "$MAPPING_PROBE_FAILURE"
     declare -F validation_docker >/dev/null || return "$MAPPING_PROBE_FAILURE"
     id=$(mapping_network_id_load) || return "$MAPPING_PROBE_FAILURE"
     [[ $id =~ ^[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
     facts=$(mapping_fixture_docker network inspect -f '{{.Id}}|{{.Name}}|{{.Internal}}|{{.EnableIPv6}}|{{range .IPAM.Config}}{{.Subnet}}|{{.Gateway}}{{end}}|{{index .Options "com.docker.network.bridge.name"}}|{{index .Labels "gitdaemon.run"}}|{{index .Labels "gitdaemon.scenario"}}|{{index .Labels "gitdaemon.role"}}' "$id") || return "$MAPPING_PROBE_FAILURE"
     [[ -n $facts && $(awk -F '|' '{print NF}' <<< "$facts") == 10 ]] || return "$MAPPING_PROBE_FAILURE"
     IFS='|' read -r -a fields <<< "$facts"
+    [[ ${#fields[@]} == 10 ]] || return "$MAPPING_PROBE_FAILURE"
     for field in "${fields[@]}"; do [[ -n $field ]] || return "$MAPPING_PROBE_FAILURE"; done
     [[ $facts == "$id|$MP_NETWORK_NAME|true|false|$MP_CIDR|$MP_GATEWAY|$MP_BRIDGE|$MP_RUN_ID|mapping-probe|network" ]] || return "$MAPPING_PROBE_REJECT"
 }
