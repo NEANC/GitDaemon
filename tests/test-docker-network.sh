@@ -6,7 +6,7 @@ source "$HERE/docker-validation-environment.sh"
 # 运行真实 guard 入口；仅替换授权宿主、Docker、su 与规则等外部边界。
 contract_guard_driver() {
     source "$HERE/docker-network-guard.sh"
-    if [[ ! -d $HERE/../.git ]]; then
+    if [[ ! -d $HERE/../.git && ! -e $HERE/../input-git-state.txt ]]; then
         printf 'archived contract source\n' > "$HERE/../input-git-state.txt"
     fi
     id() { if [[ $# == 1 ]]; then printf '0\n'; else printf '10001\n'; fi; }
