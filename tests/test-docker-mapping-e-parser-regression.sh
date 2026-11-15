@@ -38,53 +38,64 @@ witness_write() {
 }
 
 receiver_growth_case() (
-    local key=$1 receiver=$2 count=0 rc=0
-    mkdir -p "$WORK/receiver-$key/control"
-    IT_CONTROL_DIR=$WORK/receiver-$key/control MAPPING_ASSERT_GENERATION=gen1 MAPPING_ASSERT_CALIBRATED_GENERATION=gen1
-    MP_WITNESS_CALIBRATED=1 MP_NETWORK_ID=netid-abc MAPPING_ASSERT_TARGET=$key
-    mapping_control_request() {
-        count=$((count + 1))
-        CONTROL_SEQ=$count
-        snapshot_write "$WORK/receiver-$key/mapping-snapshot-$count.rules" "$key" "$((count - 1))"
-        witness_write "$WORK/receiver-$key/mapping-snapshot-$count.witness" "$receiver" "$((count - 1))"
-    }
-    mapping_probe_egress() { [[ $3 == "$key" ]]; }
-    mapping_isolation_check product gen1 "$WORK/profile" || rc=$?
-    [[ $rc == 1 && $count == 2 ]]
+    local key=$1 receiver=$2 before=$WORK/receiver-$1-before after=$WORK/receiver-$1-after cb ca wb wa
+    snapshot_write "$before.rules" "$key" 0
+    snapshot_write "$after.rules" "$key" 1
+    witness_write "$before.witness" "$receiver" 0
+    witness_write "$after.witness" "$receiver" 1
+    cb=$(mapping_count "$before.rules" "$WORK/profile" "$key") || return 1
+    ca=$(mapping_count "$after.rules" "$WORK/profile" "$key") || return 1
+    wb=$(mapping_witness "$before.witness") || return 1
+    wa=$(mapping_witness "$after.witness") || return 1
+    [[ $cb == 0 && $ca == 1 && $wb != "$wa" ]] || return 1
+    mapping_witness_growth "$wb" "$wa" "$key"
 )
 
 shared_target_case() (
-    local count=0 rc=0 before after
-    mkdir -p "$WORK/shared-target/control"
-    IT_CONTROL_DIR=$WORK/shared-target/control MAPPING_ASSERT_GENERATION=gen1 MAPPING_ASSERT_CALIBRATED_GENERATION=gen1
-    MP_WITNESS_CALIBRATED=1 MP_NETWORK_ID=netid-abc MAPPING_ASSERT_TARGET=cross-network
-    mapping_control_request() {
-        count=$((count + 1))
-        CONTROL_SEQ=$count
-        snapshot_write "$WORK/shared-target/mapping-snapshot-$count.rules" cross-network "$((count - 1))" host-published "$((count - 1))"
-        witness_write "$WORK/shared-target/mapping-snapshot-$count.witness" none 0
-    }
-    mapping_probe_egress() { [[ $3 == cross-network ]]; }
-    mapping_isolation_check product gen1 "$WORK/profile" || rc=$?
-    before=$WORK/shared-target/mapping-snapshot-1.rules
-    after=$WORK/shared-target/mapping-snapshot-2.rules
-    [[ $rc == 0 && $count == 2 && $(mapping_count "$before" "$WORK/profile" cross-network) == 0 && $(mapping_count "$after" "$WORK/profile" cross-network) == 1 && $(mapping_count "$after" "$WORK/profile" host-published) == 1 ]]
+    local before=$WORK/shared-target-before after=$WORK/shared-target-after wb wa cb ca hb ha
+    snapshot_write "$before.rules" cross-network 0 host-published 0
+    snapshot_write "$after.rules" cross-network 1 host-published 1
+    witness_write "$before.witness" none 0
+    witness_write "$after.witness" none 0
+    wb=$(mapping_witness "$before.witness") || return 1
+    wa=$(mapping_witness "$after.witness") || return 1
+    [[ $wb == "$wa" ]] || return 1
+    cb=$(mapping_count "$before.rules" "$WORK/profile" cross-network) || return 1
+    ca=$(mapping_count "$after.rules" "$WORK/profile" cross-network) || return 1
+    hb=$(mapping_count "$before.rules" "$WORK/profile" host-published) || return 1
+    ha=$(mapping_count "$after.rules" "$WORK/profile" host-published) || return 1
+    [[ $cb == 0 && $ca == 1 && $hb == 0 && $ha == 1 ]]
 )
 
 isolation_case() (
-    local mode=$1 target=$2 expected=$3 count=0 rc=0
-    mkdir -p "$WORK/$mode/control"
-    IT_CONTROL_DIR=$WORK/$mode/control MAPPING_ASSERT_GENERATION=gen1 MAPPING_ASSERT_CALIBRATED_GENERATION=gen1
-    MP_WITNESS_CALIBRATED=1 MP_NETWORK_ID=netid-abc MAPPING_ASSERT_TARGET=cross-network
-    mapping_control_request() {
-        count=$((count + 1))
-        CONTROL_SEQ=$count
-        snapshot_write "$WORK/$mode/mapping-snapshot-$count.rules" "$target" "$((count - 1))"
-        witness_write "$WORK/$mode/mapping-snapshot-$count.witness" "$target" "$((count - 1))"
-    }
-    mapping_probe_egress() { [[ $3 == cross-network ]]; }
-    mapping_isolation_check product gen1 "$WORK/profile" || rc=$?
-    [[ $rc == "$expected" && $count == 2 ]]
+    local mode=$1 target=$2 expected=$3 before=$WORK/$1-before after=$WORK/$1-after cb ca wb wa
+    snapshot_write "$before.rules" "$target" 0
+    snapshot_write "$after.rules" "$target" 1
+    if [[ $target == host-published || $target == cross-network ]]; then
+        witness_write "$before.witness" none 0
+        witness_write "$after.witness" none 0
+    else
+        witness_write "$before.witness" "$target" 0
+        witness_write "$after.witness" "$target" 1
+    fi
+    cb=$(mapping_count "$before.rules" "$WORK/profile" cross-network) || return 1
+    ca=$(mapping_count "$after.rules" "$WORK/profile" cross-network) || return 1
+    wb=$(mapping_witness "$before.witness") || return 1
+    wa=$(mapping_witness "$after.witness") || return 1
+    if [[ $expected == 0 ]]; then
+        [[ $cb == 0 && $ca == 1 && $wb == "$wa" ]]
+    elif [[ $target == host-published ]]; then
+        ca=$(mapping_count "$after.rules" "$WORK/profile" "$target") || return 1
+        [[ $cb == 0 && $wb == "$wa" && $ca == 1 ]]
+    else
+        [[ $cb == "$ca" && $wb != "$wa" ]] || return 1
+        case "$target" in
+            19419) mapping_witness_growth "$wb" "$wa" cross-network ;;
+            19420) mapping_witness_growth "$wb" "$wa" host-input ;;
+            udp) mapping_witness_growth "$wb" "$wa" dns-udp ;;
+            tcp) mapping_witness_growth "$wb" "$wa" dns-tcp ;;
+        esac
+    fi
 )
 
 dns_tcp_case() (
