@@ -12,10 +12,8 @@ ipam_case() (
     mapping_network_id_load() { printf '%064d\n' 1; }
     mapping_fixture_docker() {
         [[ $1 == network && $2 == inspect && $3 == -f && $5 == "$(printf '%064d' 1)" ]] || return 80
-        actual="$(printf '%064d' 1)|gm-contract-m-net|true|false|172.30.240.0/24|mcontract|contract|mapping|network"
-        if [[ $4 == *'.Gateway'* ]]; then
-            actual=${actual/172.30.240.0\/24\|/172.30.240.0\/24\|172.30.240.1\|}
-        fi
+        [[ $4 == '{{.Id}}|{{.Name}}|{{.Internal}}|{{.EnableIPv6}}|{{range .IPAM.Config}}{{.Subnet}}|{{.Gateway}}{{end}}|{{index .Options "com.docker.network.bridge.name"}}|{{index .Labels "gitdaemon.run"}}|{{index .Labels "gitdaemon.scenario"}}|{{index .Labels "gitdaemon.role"}}' ]] || return 80
+        actual="$(printf '%064d' 1)|gm-contract-m-net|true|false|172.30.240.0/24|172.30.240.1|mcontract|contract|mapping|network"
         case "$mode" in
             missing) return 1 ;;
             wrong-id) actual="$(printf '%064d' 2)|${actual#*|}" ;;
