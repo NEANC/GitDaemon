@@ -24,13 +24,20 @@ resource_docker() {
 
 # 按目标生成五条可由真实 mapping_count 校验的 DROP 规则。
 write_rules() {
-    local file=$1 base=$2 bridge=$3 key spec proto port dest count
+    local file=$1 base=$2 bridge=$3 key spec proto port dest count other
+    for other in $MAPPING_WITNESS_KEYS; do
+        [[ $other == "$TARGET" ]] || break
+    done
     : > "$file"
     for key in $MAPPING_WITNESS_KEYS; do
         spec=$(mapping_witness_spec "$key")
         IFS=$'\t' read -r proto port dest <<< "$spec"
         count=$base
-        [[ $key != "$TARGET" ]] || count=$((base + PROBED))
+        if [[ ${MODE:-} == other-target-only ]]; then
+            [[ $key != "$other" ]] || count=$((base + PROBED))
+        else
+            [[ $key != "$TARGET" ]] || count=$((base + PROBED))
+        fi
         printf '[%s:60] -A MEmtest -i %s -s 140.82.112.10/32 -d %s/32 -p %s -m %s --dport %s -m comment --comment "mtest-%s" -j DROP\n' \
             "$count" "$bridge" "$dest" "$proto" "$proto" "$port" "$key" >> "$file"
     done
@@ -115,13 +122,33 @@ check_case() (
         grep -Fxq "$(printf 'profile_sha256\t%s' "$MP_PROFILE_SHA256")" "$receipt" || return 1
         grep -Fxq "$(printf 'rules_sha256\t%s' "$(sha256sum "$root/evidence/isolation/$target/after.rules" | cut -d' ' -f1)")" "$receipt" || return 1
     else
-        [[ $PROBED == 0 || $mode == wrong-bridge || $mode == receiver-growth ]] || return 1
+        [[ $PROBED == 0 || $mode == wrong-bridge || $mode == receiver-growth || $mode == other-target-only ]] || return 1
+        if [[ $mode == other-target-only ]]; then
+            local sub=$root/evidence/isolation/$target before after other before_other after_other stage receipt grew=0
+            [[ $PROBED == 1 ]] || return 1
+            for stage in before after; do
+                receipt=$sub/$stage.receipt
+                [[ -s $receipt ]] || return 1
+                grep -Fxq "$(printf 'rules_sha256\t%s' "$(sha256sum "$sub/$stage.rules" | cut -d' ' -f1)")" "$receipt" || return 1
+                grep -Fxq "$(printf 'witness_sha256\t%s' "$(sha256sum "$sub/$stage.witness" | cut -d' ' -f1)")" "$receipt" || return 1
+            done
+            before=$(mapping_count "$sub/before.rules" "$root/profile.tsv" "$target") || return 1
+            after=$(mapping_count "$sub/after.rules" "$root/profile.tsv" "$target") || return 1
+            [[ $before == "$after" ]] || return 1
+            for other in $MAPPING_WITNESS_KEYS; do
+                [[ $other != "$target" ]] || continue
+                before_other=$(mapping_count "$sub/before.rules" "$root/profile.tsv" "$other") || return 1
+                after_other=$(mapping_count "$sub/after.rules" "$root/profile.tsv" "$other") || return 1
+                if (( after_other > before_other )); then grew=1; break; fi
+            done
+            [[ $grew == 1 ]] || return 1
+        fi
     fi
 )
 
 failed=0
 for target in $MAPPING_WITNESS_KEYS; do
-    for case in 'valid 0' 'uncalibrated 1' 'wrong-generation 1' 'wrong-product 80' 'wrong-ledger 80' 'no-growth 1' 'missing-receipt 80' 'tampered-receipt 1' 'receiver-growth 1' 'wrong-bridge 1'; do
+    for case in 'valid 0' 'uncalibrated 1' 'wrong-generation 1' 'wrong-product 80' 'wrong-ledger 80' 'no-growth 1' 'missing-receipt 80' 'tampered-receipt 1' 'receiver-growth 1' 'wrong-bridge 1' 'other-target-only 1'; do
         read -r mode expected <<< "$case"
         rc=0
         check_case "$target" "$mode" "$expected" || rc=$?
