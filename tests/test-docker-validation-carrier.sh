@@ -148,17 +148,20 @@ case_run_uses_fixed_approval_copy() {
     rm -rf "$scratch"
 }
 
-# sequence 保留审批解析，但在 B 接通 guard 前拒绝执行。
+# sequence 的两种审批顺序均须精确传递到 guard。
 case_sequence_passes_approved_order_to_guard() {
-    local scratch approval state manifest rc=0
-    scratch=$(new_scratch); setup_boundaries "$scratch"
-    approval=$scratch/approval.tsv; write_approval "$approval" mapping-sequence direct,fallback
-    state=$scratch/state.tsv; manifest=$scratch/manifest.tsv
-    carrier_test_state_write "$approval" "$state" "$manifest"
-    carrier_current_namespace() { printf '4 3001 4 3002\n'; }
-    carrier_run "$state" "$manifest" "$scratch/attestation" "$scratch/profile" mapping-sequence "$scratch/evidence" direct,fallback || rc=$?
-    [[ $rc == 77 && ! -s $scratch/mutations ]] || return 1
-    rm -rf "$scratch"
+    local scratch approval state manifest order args
+    for order in direct,fallback fallback,direct; do
+        scratch=$(new_scratch); setup_boundaries "$scratch"
+        approval=$scratch/approval.tsv; write_approval "$approval" mapping-sequence "$order"
+        state=$scratch/state.tsv; manifest=$scratch/manifest.tsv
+        carrier_test_state_write "$approval" "$state" "$manifest"
+        carrier_current_namespace() { printf '4 3001 4 3002\n'; }
+        carrier_run "$state" "$manifest" "$scratch/attestation" "$scratch/profile" mapping-sequence "$scratch/evidence" "$order" || return 1
+        args=$(cat "$scratch/mutations")
+        [[ $args == "nsenter --target 31337 --net --mount -- env IT_MAPPING_ORDER=$order bash $HERE/docker-network-guard.sh --mode mapping-sequence --source-dir /approved/source --run-id contract --evidence-dir $scratch/evidence --runner-user gmtest --product-image $TEST_IMAGE --tools-image $TEST_IMAGE --environment-manifest $manifest --offline-attestation $scratch/attestation --mapping-profile $scratch/profile" ]] || return 1
+        rm -rf "$scratch"
+    done
 }
 
 # cleanup 与 recover 只能在身份完整时进入 holder，recover 还要求显式 runner-stopped。
@@ -271,15 +274,18 @@ case_approval_aligns_guard_identity_boundary() {
     rm -rf "$scratch"
 }
 
-# sequence 在 B 接通 guard 前不得产生运行副作用。
-case_sequence_run_is_deferred_to_b() {
+# sequence 的错 order 与 holder 身份漂移不得进入 guard。
+case_sequence_rejects_wrong_order_and_holder_drift() {
     local scratch approval state manifest rc=0
     scratch=$(new_scratch); setup_boundaries "$scratch"
     approval=$scratch/approval.tsv; write_approval "$approval" mapping-sequence direct,fallback
     state=$scratch/state.tsv; manifest=$scratch/manifest.tsv
     carrier_test_state_write "$approval" "$state" "$manifest"
     carrier_current_namespace() { printf '4 3001 4 3002\n'; }
-    carrier_run "$state" "$manifest" "$scratch/attestation" "$scratch/profile" mapping-sequence "$scratch/evidence" direct,fallback || rc=$?
+    carrier_run "$state" "$manifest" "$scratch/attestation" "$scratch/profile" mapping-sequence "$scratch/evidence" fallback,direct || rc=$?
+    [[ $rc == 77 && ! -s $scratch/mutations ]] || return 1
+    carrier_holder_namespace() { printf '4 4001 4 4999\n'; }
+    rc=0; carrier_run "$state" "$manifest" "$scratch/attestation" "$scratch/profile" mapping-sequence "$scratch/evidence" direct,fallback || rc=$?
     [[ $rc == 77 && ! -s $scratch/mutations ]] || return 1
     rm -rf "$scratch"
 }
@@ -1179,7 +1185,7 @@ rc=0
 ( case_full_failed_primary_stops_holder_and_preserves_exit ) || rc=$?
 printf '%s EXIT=%s\n' full_failed_primary_stops_holder_and_preserves_exit "$rc"
 [[ $rc == 0 ]] || failed=1
-for name in create_builds_bound_state create_rejects_frozen_input_hash_drift create_waits_for_dockerd_and_rolls_back_exactly create_grants_runner_traverse_without_write create_requires_complete_host_before create_rejects_missing_state_dir_before_side_effects create_requires_matching_host_before_identity create_failure_preserves_host_before run_enters_holder_with_real_guard_args run_requires_host_self_namespace run_uses_fixed_approval_copy run_validates_manifest_attestation_and_profile run_requires_fixed_evidence_root sequence_passes_approved_order_to_guard sequence_run_is_deferred_to_b cleanup_and_recover_are_identity_bound recover_binds_fixed_root_owner_digest_and_run guard_recovery_binding_closes_with_carrier_recover run_rejects_state_hash_drift verify_binds_holder_namespace_and_dockerd_paths approval_requires_exact_21_keys approval_mode_order_pair_is_closed approval_aligns_guard_identity_boundary approval_validates_every_field run_requires_exact_approved_mode_order run_binds_approval_through_state_and_manifest reject_host_namespace reject_reused_holder_pid reject_socket_replacement socket_permissions_reject_world_access independent_dockerd_paths mount_propagation_private host_inventory_uses_closed_readonly_argv host_inventory_requires_formal_state_root host_inventory_rejects_runner_and_foreign_namespace host_inventory_pins_host_identity host_inventory_uses_approved_identity host_inventory_has_no_business_delete_path host_inventory_writes_immutable_snapshot host_inventory_compares_every_command host_inventory_root_does_not_conflict_with_create host_inventory_rejects_overrides_and_pins_socket_daemon host_inventory_after_matches_before_identity host_inventory_requires_sha256_ids host_inventory_hashes_inspect_evidence_and_preserves_identity host_inventory_normalizes_and_sorts_rules host_inventory_sorts_collections_and_preserves_inspect_structure full_waits_for_cleanup_and_after_before_finalizing full_cleanup_failure_preserves_primary_and_blocks_final cleanup_waits_and_preserves_state_on_uncertainty cleanup_rejects_missing_or_forged_guard_final_before_stopping_holder cleanup_accepts_failed_primary_with_known_clean_result cleanup_retains_holder_when_guard_retains_isolation cleanup_waits_for_round_containerd_helpers full_success_chain_publishes_bound_zero full_query_failure_chain_does_not_publish final_without_outer_query_does_not_claim_zero_residual full_host_difference_rejects_without_final host_compare_rejects_incomplete_after host_compare_rejects_identity_drift full_finalizer_failure_cannot_succeed after_query_failure_records_raw_status carrier_final_written_before_mapping_finalize; do
+for name in create_builds_bound_state create_rejects_frozen_input_hash_drift create_waits_for_dockerd_and_rolls_back_exactly create_grants_runner_traverse_without_write create_requires_complete_host_before create_rejects_missing_state_dir_before_side_effects create_requires_matching_host_before_identity create_failure_preserves_host_before run_enters_holder_with_real_guard_args run_requires_host_self_namespace run_uses_fixed_approval_copy run_validates_manifest_attestation_and_profile run_requires_fixed_evidence_root sequence_passes_approved_order_to_guard sequence_rejects_wrong_order_and_holder_drift cleanup_and_recover_are_identity_bound recover_binds_fixed_root_owner_digest_and_run guard_recovery_binding_closes_with_carrier_recover run_rejects_state_hash_drift verify_binds_holder_namespace_and_dockerd_paths approval_requires_exact_21_keys approval_mode_order_pair_is_closed approval_aligns_guard_identity_boundary approval_validates_every_field run_requires_exact_approved_mode_order run_binds_approval_through_state_and_manifest reject_host_namespace reject_reused_holder_pid reject_socket_replacement socket_permissions_reject_world_access independent_dockerd_paths mount_propagation_private host_inventory_uses_closed_readonly_argv host_inventory_requires_formal_state_root host_inventory_rejects_runner_and_foreign_namespace host_inventory_pins_host_identity host_inventory_uses_approved_identity host_inventory_has_no_business_delete_path host_inventory_writes_immutable_snapshot host_inventory_compares_every_command host_inventory_root_does_not_conflict_with_create host_inventory_rejects_overrides_and_pins_socket_daemon host_inventory_after_matches_before_identity host_inventory_requires_sha256_ids host_inventory_hashes_inspect_evidence_and_preserves_identity host_inventory_normalizes_and_sorts_rules host_inventory_sorts_collections_and_preserves_inspect_structure full_waits_for_cleanup_and_after_before_finalizing full_cleanup_failure_preserves_primary_and_blocks_final cleanup_waits_and_preserves_state_on_uncertainty cleanup_rejects_missing_or_forged_guard_final_before_stopping_holder cleanup_accepts_failed_primary_with_known_clean_result cleanup_retains_holder_when_guard_retains_isolation cleanup_waits_for_round_containerd_helpers full_success_chain_publishes_bound_zero full_query_failure_chain_does_not_publish final_without_outer_query_does_not_claim_zero_residual full_host_difference_rejects_without_final host_compare_rejects_incomplete_after host_compare_rejects_identity_drift full_finalizer_failure_cannot_succeed after_query_failure_records_raw_status carrier_final_written_before_mapping_finalize; do
     rc=0
     ( "case_$name" ) || rc=$?
     printf '%s EXIT=%s\n' "$name" "$rc"

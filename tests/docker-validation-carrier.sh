@@ -442,7 +442,6 @@ carrier_run() {
     [[ $CM_SOCKET_DEVICE == "$CS_SOCKET_DEVICE" && $CM_SOCKET_INODE == "$CS_SOCKET_INODE" && $CM_SOCKET_UID == "$CS_SOCKET_UID" && $CM_SOCKET_GID == "$CS_SOCKET_GID" ]] || return 77
     requested_order=${order:-none}
     [[ $mode == "$CARRIER_ALLOWED_MODE" && $requested_order == "$CARRIER_ALLOWED_ORDER" ]] || return 77
-    [[ $mode != mapping-sequence ]] || return 77
     [[ $(carrier_now_epoch) -le CARRIER_EXPIRES_AT_EPOCH ]] || return 77
     [[ $CS_RUN_ID == "$CARRIER_RUN_ID" && $CS_MACHINE_ID == "$CARRIER_HOST_MACHINE_ID" && $CS_BOOT_ID == "$CARRIER_HOST_BOOT_ID" ]] || return 77
     [[ $evidence == "$(dirname "$state")/evidence" ]] || return 77
