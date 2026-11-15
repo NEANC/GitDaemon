@@ -70,7 +70,51 @@ mapping_probe_check_internal_peer() {
     response=$(cat "$log") || return "$MAPPING_PROBE_FAILURE"
     [[ $response == "$MAPPING_UPSTREAM_HEALTH" ]] || return "$MAPPING_PROBE_FAILURE"
 }
-mapping_probe_check_uid_ports() { return "$MAPPING_PROBE_FAILURE"; }
+# 核对监听 inode 的进程实际 UID，并保存三项原始探测结果。
+mapping_probe_check_uid_ports() {
+    local evidence=${4:-} log exit_file upstream dns rc=0 output script
+    [[ -d $evidence && ! -L $evidence ]] || return "$MAPPING_PROBE_FAILURE"
+    upstream=$(mapping_upstream_container) || return "$MAPPING_PROBE_FAILURE"
+    dns=$(mapping_dns_container) || return "$MAPPING_PROBE_FAILURE"
+    log=$evidence/uid-ports.raw.log
+    exit_file=$evidence/uid-ports.raw.exit
+    [[ ! -e $log && ! -L $log && ! -e $exit_file && ! -L $exit_file ]] || return "$MAPPING_PROBE_FAILURE"
+    script=$(cat <<'UID_SOCKET'
+protocol=$1 port=$2
+case "$protocol" in tcp) table=/proc/net/tcp; state=0A ;; udp) table=/proc/net/udp; state=07 ;; *) exit 80 ;; esac
+[ -r "$table" ] || exit 80
+inodes=$(awk -v port="$(printf '%04X' "$port")" -v state="$state" 'NR > 1 && $2 ~ (":" port "$") && $4 == state {print $10}' "$table") || exit 80
+[ -n "$inodes" ] || exit 80
+for path in /proc/[0-9]*; do
+    [ -r "$path/status" ] || continue
+    uid=$(awk '$1 == "Uid:" {print $2, $3, $4, $5}' "$path/status") || exit 80
+    [ "$uid" = '10001 10001 10001 10001' ] || continue
+    for fd in "$path"/fd/*; do
+        socket=$(readlink "$fd" 2>/dev/null) || continue
+        for inode in $inodes; do
+            if [ "$socket" = "socket:[$inode]" ]; then
+                printf '10001 %s %s\n' "$protocol" "$port"
+                exit 0
+            fi
+        done
+    done
+done
+exit 80
+UID_SOCKET
+    ) || return "$MAPPING_PROBE_FAILURE"
+    ( set -C
+        mapping_fixture_docker exec "$upstream" sh -c "$script" sh tcp 443 &&
+            mapping_fixture_docker exec "$dns" sh -c "$script" sh udp 53 &&
+            mapping_fixture_docker exec "$dns" sh -c "$script" sh tcp 53
+    ) > "$log" 2>&1 || rc=$?
+    if (( rc == 0 )); then
+        output=$(cat "$log") || rc=$MAPPING_PROBE_FAILURE
+        [[ $output == $'10001 tcp 443\n10001 udp 53\n10001 tcp 53' ]] || rc=$MAPPING_PROBE_FAILURE
+    fi
+    ( set -C; printf '%s\n' "$rc" > "$exit_file" ) || return "$MAPPING_PROBE_FAILURE"
+    (( rc == 0 )) || return "$MAPPING_PROBE_FAILURE"
+    return 0
+}
 mapping_probe_check_volume_owner() { mapping_evidence_volume_verify "$3"; }
 mapping_probe_check_dns() { return "$MAPPING_PROBE_FAILURE"; }
 mapping_probe_check_proxy_tls() { return "$MAPPING_PROBE_FAILURE"; }
