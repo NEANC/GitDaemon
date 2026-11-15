@@ -283,7 +283,7 @@ mapping_prepare() {
     ledger=$(resource_ledger_dir) || return 80
     mapping_assets_prepare "$profile" "$scenario" "$product_image" "$ledger" || return 80
     mapping_evidence_volume_prepare "$tools_image" "$scenario" || return 80
-    mapping_evidence_volume_verify "$tools_image" || return 80
+    mapping_evidence_volume_verify "$tools_image" "$scenario" || return 80
     mapping_network_create "$profile" "$ledger" "$scenario" >/dev/null || return 80
     mapping_fixture_precheck || return 80
     RESOURCE_LEDGER_DIR=$ledger RESOURCE_RUN=$MP_RUN_ID
@@ -1141,10 +1141,10 @@ mapping_evidence_volume_prepare() {
 
 # 在实际 /ev 挂载下验证属主、读写、追加、比对、删除和 FIFO 生命周期。
 mapping_evidence_volume_verify() {
-    local image=${1:-} volume output mounts id scenario token script rc=0 remove_rc=0
+    local image=${1:-} scenario=${2:-${MPF_SCENARIO:-$MAPPING_LEDGER_SCENARIO}} volume output mounts id token script rc=0 remove_rc=0
     [[ -n $image && -n ${IT_EVIDENCE_DIR:-} ]] || return "$MAPPING_FAILURE"
+    mapping_scenario_valid "$scenario" || return "$MAPPING_FAILURE"
     volume=$(mapping_evidence_volume) || return "$MAPPING_FAILURE"
-    scenario=${MPF_SCENARIO:-$MAPPING_LEDGER_SCENARIO}
     token="mapping-evidence-$(mapping_fixture_run_id)-$$"
     output=$IT_EVIDENCE_DIR/mapping-evidence-volume.txt
     script="set -eu; test \"\$(stat -c '%u:%g' /ev)\" = 10001:10001; printf 'payload' > '/ev/$token.file'; printf '%s' '-append' >> '/ev/$token.file'; printf 'payload-append' > '/ev/$token.expected'; cmp '/ev/$token.file' '/ev/$token.expected'; rm '/ev/$token.expected'; mkfifo '/ev/$token.fifo'; test -p '/ev/$token.fifo'; rm '/ev/$token.fifo'; cat '/ev/$token.file'; rm '/ev/$token.file'; printf '\nuid=10001 gid=10001\nowner=10001:10001\nwrite=PASS\nfifo=PASS\n'"

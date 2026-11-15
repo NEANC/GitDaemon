@@ -366,6 +366,26 @@ prepare_docker() {
     return 1
 }
 
+# 入口必须让证据验证容器沿用已校验场景，标签与账本保持一致。
+mapping_prepare_evidence_scenario() {
+    local profile=$WORK/profile/base.tsv control=$WORK/evidence-scenario id rc=0
+    PREP_DIR=$control IT_CONTROL_DIR=$control IT_EVIDENCE_DIR=$control/evidence
+    RESOURCE_LEDGER_DIR=$control/resources MPF_SCENARIO=''
+    mkdir -p "$control/evidence" "$control/assets"
+    printf '0\n' > "$control/sequence"
+    mapping_fixture_docker() { prepare_docker "$@"; }
+    resource_docker() { prepare_docker "$@"; }
+    mapping_network_create() { return 80; }
+    mapping_prepare "$profile" mapping-probe product tools || rc=$?
+    [[ $rc == 80 ]] || return 1
+    id=$(awk -F '\t' '$2 == "register" && $3 == "container" && $7 == "evidence-verify" {print $4}' "$control/resources/ledger.tsv")
+    [[ $id =~ ^[0-9a-f]{64}$ ]] || return 1
+    awk -F '\t' -v id="$id" '$2 == "register" && $3 == "container" && $4 == id && $6 == "mapping-probe" && $7 == "evidence-verify" {found=1} END {exit !found}' "$control/resources/ledger.tsv" || return 1
+    awk -F '\t' -v id="$id" '$2 == "removed" && $3 == "container" && $4 == id {found=1} END {exit !found}' "$control/resources/ledger.tsv" || return 1
+    [[ ! -e $control/object-$id ]] || return 1
+    grep -q 'gitdaemon.scenario=mapping-probe .*gitdaemon.role=evidence-verify' "$control/docker.calls"
+}
+
 # 真实准备链完成后才发 READY；任一证据卷准备失败都不能进入握手。
 runner_prepares_before_ready() {
     local profile=$WORK/profile/base.tsv control=$WORK/two-phase rc=0 net witness_id
@@ -1913,7 +1933,8 @@ evidence_helper_keeps_safe_options() {
 mkdir -p "$WORK/profile"
 profile_write "$WORK/profile/base.tsv"
 
-MAPPING_NETWORK_TESTS='mapping_profile_rejects_conflict
+MAPPING_NETWORK_TESTS='mapping_prepare_evidence_scenario
+mapping_profile_rejects_conflict
 mapping_extra_attachment_rejected
 mapping_requires_ready
 runner_prepares_before_ready
@@ -1981,6 +2002,7 @@ mapping_isolation_behavior_contract() {
 }
 
 case "${1:-all}" in
+    evidence-scenario) TESTS=mapping_prepare_evidence_scenario ;;
     network) TESTS=$MAPPING_NETWORK_TESTS ;;
     ready) TESTS=mapping_requires_ready ;;
     proxy-relay) TESTS=$MAPPING_PROXY_RELAY_TESTS ;;
