@@ -263,7 +263,7 @@ integration_dispatches_missing_map() (
         IT_NEGATIVE_SEEN=()
         FIXTURE_FAILURES=0
         check_mapping_negative "missing map $kind" "missing-map/$kind" "$kind" || return 1
-        [[ ! -e $IT_EVIDENCE_DIR/called && ${IT_NEGATIVE_SEEN[missing-map/$kind]:-} == 1 && $FIXTURE_FAILURES == 1 ]] || return 1
+        [[ ! -e $IT_EVIDENCE_DIR/called && ! -e $IT_EVIDENCE_DIR/control/mapping-negative-matrix.tsv && ${IT_NEGATIVE_SEEN[missing-map/$kind]:-} == 1 && $FIXTURE_FAILURES == 1 ]] || return 1
         mv "$IT_EVIDENCE_DIR/$name.saved" "$IT_EVIDENCE_DIR/$name"
     done
     IT_NEGATIVE_SEEN=()
