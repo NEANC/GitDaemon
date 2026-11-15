@@ -1144,7 +1144,7 @@ mapping_evidence_volume_verify() {
     volume=$(mapping_evidence_volume) || return "$MAPPING_FAILURE"
     token="mapping-evidence-$(mapping_fixture_run_id)-$$"
     output=${3:-$IT_EVIDENCE_DIR/mapping-evidence-volume.txt}
-    [[ ! -e $output && ! -L $output && ! -e $output.tmp && ! -L $output.tmp ]] || return "$MAPPING_FAILURE"
+    [[ ! -e $output && ! -L $output && ! -e $output.tmp && ! -L $output.tmp && ! -e $output.exit && ! -L $output.exit ]] || return "$MAPPING_FAILURE"
     script="set -eu; test \"\$(stat -c '%u:%g' /ev)\" = 10001:10001; printf 'payload' > '/ev/$token.file'; printf '%s' '-append' >> '/ev/$token.file'; printf 'payload-append' > '/ev/$token.expected'; cmp '/ev/$token.file' '/ev/$token.expected'; rm '/ev/$token.expected'; mkfifo '/ev/$token.fifo'; test -p '/ev/$token.fifo'; rm '/ev/$token.fifo'; cat '/ev/$token.file'; rm '/ev/$token.file'; printf '\nuid=10001 gid=10001\nowner=10001:10001\nwrite=PASS\nfifo=PASS\n'"
     RESOURCE_LEDGER_DIR=$(resource_ledger_dir) RESOURCE_RUN=$(mapping_fixture_run_id)
     resource_create_register container "$scenario" evidence-verify -- \
@@ -1156,24 +1156,21 @@ mapping_evidence_volume_verify() {
         --entrypoint /bin/sh "$image" -c "$script" || return "$MAPPING_FAILURE"
     id=$RESOURCE_CREATED_ID
     [[ -n $id ]] || return "$MAPPING_FAILURE"
-    mounts=$(resource_docker inspect -f '{{json .Mounts}}' "$id" 2>/dev/null) || rc=$?
+    mounts=$(resource_docker inspect -f '{{range .Mounts}}{{if eq .Name "'"$volume"'"}}{{.Name}}|{{.Destination}}|{{.RW}}{{println}}{{end}}{{end}}' "$id" 2>/dev/null) || rc=$?
     if (( rc == 0 )); then
-        [[ $mounts == *'"Destination":"/ev"'* && $mounts == *'"RW":true'* ]] || rc=1
+        [[ $mounts == "$volume|$MAPPING_EVIDENCE_MOUNT|true" ]] || rc=1
     fi
     if (( rc == 0 )); then
         mkdir -p "$IT_EVIDENCE_DIR" || rc=1
     fi
     if (( rc == 0 )); then
-        ( set -C; resource_docker start -a "$id" > "$output.tmp" 2>&1 ) || rc=$?
+        ( set -C; resource_docker start -a "$id" > "$output" 2>&1 ) || rc=$?
+        ( set -C; printf '%s\n' "$rc" > "$output.exit" ) || rc=1
     fi
     if (( rc == 0 )); then
-        grep -Fxq 'owner=10001:10001' "$output.tmp" && \
-            grep -Fxq 'write=PASS' "$output.tmp" && grep -Fxq 'fifo=PASS' "$output.tmp" || rc=1
+        grep -Fxq 'payload-append' "$output" && grep -Fxq 'owner=10001:10001' "$output" && \
+            grep -Fxq 'write=PASS' "$output" && grep -Fxq 'fifo=PASS' "$output" || rc=1
     fi
-    if (( rc == 0 )); then
-        printf 'run=%s\nscenario=%s\nvolume=%s\nmounts=%s\n' "$RESOURCE_RUN" "$scenario" "$volume" "$mounts" >> "$output.tmp" || rc=1
-    fi
-    if (( rc == 0 )); then mv "$output.tmp" "$output" || rc=1; else rm -f "$output.tmp"; fi
     resource_remove container "$id" || remove_rc=$?
     (( rc == 0 && remove_rc == 0 )) || return "$MAPPING_FAILURE"
     return 0

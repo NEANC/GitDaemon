@@ -21,6 +21,7 @@ volume_owner_case() (
     [[ $mode != wrong-scenario ]] || printf 'run_id\tcontract\nscenario\tmapping-fallback\nproduct_image\tproduct\ntools_image\ttools\nupstream_ip\t140.82.112.11\n' > "$IT_CONTROL_DIR/generations/g-current/mapping-fixture.tsv"
     [[ $mode != wrong-image ]] || sed -i 's/tools_image\ttools/tools_image\tother/' "$IT_CONTROL_DIR/generations/g-current/mapping-fixture.tsv"
     if [[ $mode == existing-evidence ]]; then printf 'original\n' > "$root/probe/volume-owner.raw.log"; fi
+    if [[ $mode == existing-exit ]]; then printf 'original\n' > "$root/probe/volume-owner.raw.log.exit"; fi
     if [[ $mode == wrong-volume ]]; then fixture_volume=gm-other-mapping-evidence; else fixture_volume=gm-contract-mapping-evidence; fi
     resource_ledger_dir() { printf '%s\n' "$root/ledger"; }
     resource_ledger_load() {
@@ -33,21 +34,69 @@ volume_owner_case() (
     mapping_evidence_volume_verify() {
         printf '%s\n' "$*" >> "$root/invocations"
         [[ ${1:-} == tools && ${2:-} == mapping-probe && ${3:-} == "$root/probe/volume-owner.raw.log" ]] || return 80
-        printf 'fresh\nrun=contract\nscenario=mapping-probe\nvolume=gm-contract-mapping-evidence\n' > "$3"
+        printf 'payload-append\nowner=10001:10001\nwrite=PASS\nfifo=PASS\n' > "$3"
+        printf '0\n' > "$3.exit"
     }
     mapping_probe_check_volume_owner profile product tools "$root/probe" || rc=$?
     [[ $rc == "$expected" ]] || return 1
     if [[ $mode == current || $mode == existing-prepare ]]; then
-        [[ $(head -n 1 "$root/probe/volume-owner.raw.log") == fresh && -s $root/invocations ]] || return 1
+        [[ $(head -n 1 "$root/probe/volume-owner.raw.log") == payload-append && -s $root/invocations ]] || return 1
         if [[ $mode == existing-prepare ]]; then [[ $(cat "$IT_EVIDENCE_DIR/mapping-evidence-volume.txt") == original ]]; fi
     else
         [[ ! -e $root/invocations ]] || return 1
         if [[ $mode == existing-evidence ]]; then [[ $(cat "$root/probe/volume-owner.raw.log") == original ]]; fi
+        if [[ $mode == existing-exit ]]; then [[ $(cat "$root/probe/volume-owner.raw.log.exit") == original ]]; fi
     fi
 )
 
+# 仅用边界替身复核挂载对象、真实退出码与证据目标，不接触 Docker。
+volume_helper_case() (
+    local mode=$1 expected=$2 root rc=0
+    root=$(mktemp -d)
+    trap 'rm -rf "$root"' EXIT
+    IT_EVIDENCE_DIR=$root
+    MP_RUN_ID=contract
+    mapping_evidence_volume() { printf 'gm-contract-mapping-evidence\n'; }
+    mapping_fixture_run_id() { printf 'contract\n'; }
+    resource_ledger_dir() { printf '%s\n' "$root/ledger"; }
+    resource_create_register() { RESOURCE_CREATED_ID=container-id; }
+    resource_remove() { printf '%s\n' "$*" > "$root/removed"; }
+    resource_docker() {
+        case $1 in
+            inspect)
+                if [[ $mode == split-mount ]]; then
+                    printf 'gm-contract-mapping-evidence|/else|false\n'
+                else
+                    printf 'gm-contract-mapping-evidence|/ev|true\n'
+                fi ;;
+            start)
+                printf 'payload-append\nuid=10001 gid=10001\nowner=10001:10001\nwrite=PASS\nfifo=PASS\n'
+                printf 'diagnostic stderr\n' >&2
+                [[ $mode != failed-start ]] || return 42 ;;
+        esac
+    }
+    if [[ $mode == existing-exit ]]; then printf 'original\n' > "$root/volume-owner.raw.log.exit"; fi
+    mapping_evidence_volume_verify tools mapping-probe "$root/volume-owner.raw.log" || rc=$?
+    [[ $rc == "$expected" ]] || return 1
+    case $mode in
+        split-mount) [[ ! -e $root/volume-owner.raw.log && -e $root/removed ]] && return 0 ;;
+        failed-start)
+            [[ $(cat "$root/volume-owner.raw.log.exit") == 42 ]] &&
+                grep -Fxq 'diagnostic stderr' "$root/volume-owner.raw.log" &&
+                [[ -e $root/removed ]] && return 0 ;;
+        existing-exit)
+            [[ $(cat "$root/volume-owner.raw.log.exit") == original && ! -e $root/volume-owner.raw.log && ! -e $root/removed ]] && return 0 ;;
+        current)
+            [[ $(cat "$root/volume-owner.raw.log.exit") == 0 && -e $root/removed ]] && return 0 ;;
+    esac
+    return 1
+)
+
 failed=0
-for spec in current:0 wrong-ack:80 missing-ack:80 wrong-run:80 wrong-scenario:80 wrong-image:80 wrong-volume:80 absent-volume:80 existing-evidence:80 existing-prepare:0; do
+for spec in current:0 wrong-ack:80 missing-ack:80 wrong-run:80 wrong-scenario:80 wrong-image:80 wrong-volume:80 absent-volume:80 existing-evidence:80 existing-exit:80 existing-prepare:0; do
     volume_owner_case "${spec%:*}" "${spec#*:}" || { printf 'FAIL volume owner %s\n' "$spec"; failed=1; }
+done
+for spec in split-mount:80 failed-start:80 existing-exit:80 current:0; do
+    volume_helper_case "${spec%:*}" "${spec#*:}" || { printf 'FAIL volume helper %s\n' "$spec"; failed=1; }
 done
 exit "$failed"

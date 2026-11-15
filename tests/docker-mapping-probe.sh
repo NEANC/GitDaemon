@@ -150,7 +150,7 @@ mapping_probe_check_volume_owner() {
     local MAPPING_ASSERT_GENERATION=$generation
     mapping_fixture_state_load || return "$MAPPING_PROBE_FAILURE"
     [[ $MPF_RUN_ID == "$MP_RUN_ID" && $MPF_SCENARIO == mapping-probe && $MPF_PRODUCT_IMAGE == "$2" && $MPF_TOOLS_IMAGE == "$3" ]] || return "$MAPPING_PROBE_FAILURE"
-    [[ -d $evidence && ! -L $evidence && ! -e $evidence/volume-owner.raw.log && ! -L $evidence/volume-owner.raw.log && ! -e $evidence/volume-owner.raw.log.tmp && ! -L $evidence/volume-owner.raw.log.tmp ]] || return "$MAPPING_PROBE_FAILURE"
+    [[ -d $evidence && ! -L $evidence && ! -e $evidence/volume-owner.raw.log && ! -L $evidence/volume-owner.raw.log && ! -e $evidence/volume-owner.raw.log.tmp && ! -L $evidence/volume-owner.raw.log.tmp && ! -e $evidence/volume-owner.raw.log.exit && ! -L $evidence/volume-owner.raw.log.exit ]] || return "$MAPPING_PROBE_FAILURE"
     ledger=$(resource_ledger_dir) || return "$MAPPING_PROBE_FAILURE"
     volume=$(mapping_evidence_volume) || return "$MAPPING_PROBE_FAILURE"
     resource_ledger_load "$ledger" || return "$MAPPING_PROBE_FAILURE"
@@ -160,9 +160,11 @@ mapping_probe_check_volume_owner() {
     [[ $scenario == mapping-probe && $role == evidence && $run == "$MP_RUN_ID" && -n $digest ]] || return "$MAPPING_PROBE_FAILURE"
     RESOURCE_LEDGER_DIR=$ledger RESOURCE_RUN=$MP_RUN_ID resource_verify_object volume "$volume" mapping-probe evidence "$digest" || return "$MAPPING_PROBE_FAILURE"
     mapping_evidence_volume_verify "$3" mapping-probe "$evidence/volume-owner.raw.log" || return "$MAPPING_PROBE_FAILURE"
-    grep -Fxq "run=$MP_RUN_ID" "$evidence/volume-owner.raw.log" && \
-        grep -Fxq 'scenario=mapping-probe' "$evidence/volume-owner.raw.log" && \
-        grep -Fxq "volume=$volume" "$evidence/volume-owner.raw.log" || return "$MAPPING_PROBE_FAILURE"
+    grep -Fxq 'payload-append' "$evidence/volume-owner.raw.log" && \
+        grep -Fxq 'owner=10001:10001' "$evidence/volume-owner.raw.log" && \
+        grep -Fxq 'write=PASS' "$evidence/volume-owner.raw.log" && \
+        grep -Fxq 'fifo=PASS' "$evidence/volume-owner.raw.log" && \
+        [[ $(cat "$evidence/volume-owner.raw.log.exit") == 0 ]] || return "$MAPPING_PROBE_FAILURE"
 }
 mapping_probe_check_dns() { return "$MAPPING_PROBE_FAILURE"; }
 mapping_probe_check_proxy_tls() { return "$MAPPING_PROBE_FAILURE"; }
