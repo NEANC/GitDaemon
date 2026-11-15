@@ -45,10 +45,13 @@ carrier_source_sha256() {
 }
 carrier_dockerd_sha256() { local path; path=$(command -v dockerd) || return 1; carrier_path_sha256 "$path"; }
 carrier_archive_manifest() { tar -xOf "$1" manifest.json; }
+carrier_archive_config_sha256() { ( set -o pipefail; tar -xOf "$1" "$2" | sha256sum | cut -d' ' -f1 ); }
 carrier_archive_image_id() {
-    local config
+    local config digest
     config=$(carrier_archive_manifest "$1" | python3 -c 'import json,sys; entries=json.load(sys.stdin); print(entries[0]["Config"] if isinstance(entries,list) and len(entries)==1 else "")') || return 1
     [[ $config =~ ^[0-9a-f]{64}\.json$ ]] || return 1
+    digest=$(carrier_archive_config_sha256 "$1" "$config") || return 1
+    [[ $digest == "${config%.json}" ]] || return 1
     printf 'sha256:%s\n' "${config%.json}"
 }
 carrier_state_root() { printf '/var/lib/gitdaemon-validation\n'; }
@@ -281,10 +284,9 @@ carrier_create() {
     driver=$(carrier_effect docker --host "$endpoint" info --format '{{.Driver}}') || { carrier_create_rollback "$holder" "$dockerd" "$state_dir" "$run_dir"; return 80; }
     [[ $driver == vfs ]] || { carrier_create_rollback "$holder" "$dockerd" "$state_dir" "$run_dir"; return 77; }
     carrier_effect docker --host "$endpoint" image load --input "$product_archive" || { carrier_create_rollback "$holder" "$dockerd" "$state_dir" "$run_dir"; return 80; }
+    [[ $(carrier_effect docker --host "$endpoint" image inspect --format '{{.Id}}' "$CARRIER_PRODUCT_IMAGE_ID") == "$CARRIER_PRODUCT_IMAGE_ID" ]] || { carrier_create_rollback "$holder" "$dockerd" "$state_dir" "$run_dir"; return 77; }
     carrier_effect docker --host "$endpoint" image load --input "$tools_archive" || { carrier_create_rollback "$holder" "$dockerd" "$state_dir" "$run_dir"; return 80; }
-    for image_id in "$CARRIER_PRODUCT_IMAGE_ID" "$CARRIER_TOOLS_IMAGE_ID"; do
-        [[ $(carrier_effect docker --host "$endpoint" image inspect --format '{{.Id}}' "$image_id") == "$image_id" ]] || { carrier_create_rollback "$holder" "$dockerd" "$state_dir" "$run_dir"; return 77; }
-    done
+    [[ $(carrier_effect docker --host "$endpoint" image inspect --format '{{.Id}}' "$CARRIER_TOOLS_IMAGE_ID") == "$CARRIER_TOOLS_IMAGE_ID" ]] || { carrier_create_rollback "$holder" "$dockerd" "$state_dir" "$run_dir"; return 77; }
     {
         printf 'schema_version\t1\nrun_id\t%s\n' "$CARRIER_RUN_ID"
         printf 'host_machine_id\t%s\nhost_boot_id\t%s\n' "$CARRIER_HOST_MACHINE_ID" "$CARRIER_HOST_BOOT_ID"

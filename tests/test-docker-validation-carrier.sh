@@ -87,6 +87,13 @@ setup_boundaries() {
             printf '[{"Config":"%s.json"}]\n' "${TEST_IMAGE#sha256:}"
         fi
     }
+    carrier_archive_config_sha256() {
+        if [[ -f $1 ]]; then
+            tar -xOf "$1" "$2" | sha256sum | cut -d' ' -f1
+        else
+            printf '%s\n' "${2%.json}"
+        fi
+    }
 }
 
 # 创建与审批身份匹配的完整宿主前置快照。
@@ -144,37 +151,83 @@ case_create_imports_approved_archives_and_checks_ids() {
     rm -rf "$scratch"
 }
 
-case_create_rejects_archive_with_wrong_config_id() {
+case_create_rejects_first_import_without_approved_image() {
     local scratch approval state_dir rc=0
     scratch=$(new_scratch); setup_boundaries "$scratch"
+    TEST_IMAGE=sha256:$(printf 'product config\n' | sha256sum | cut -d' ' -f1)
+    TEST_TOOLS_IMAGE=sha256:$(printf 'tools config\n' | sha256sum | cut -d' ' -f1)
+    carrier_effect() {
+        printf '%s\n' "$*" >> "$scratch/mutations"
+        case "$*" in
+            *" info --format {{.Driver}}") printf 'vfs\n' ;;
+            *" image inspect --format {{.Id}} "*) printf '%s\n' "$TEST_TOOLS_IMAGE" ;;
+        esac
+    }
     approval=$scratch/input.tsv; write_approval "$approval" mapping-probe none "$TEST_TOOLS_IMAGE"
     mkdir -p "$scratch/state" "$scratch/run" "$scratch/archive"
-    printf '[{"Config":"%s.json","RepoTags":["product:latest"],"Layers":[]}]\n' "${TEST_IMAGE#sha256:}" > "$scratch/archive/manifest.json"
-    tar -cf "$scratch/product.tar" -C "$scratch/archive" manifest.json || return 1
-    printf '[{"Config":"%s.json","RepoTags":["tools:latest"],"Layers":[]}]\n' "${TEST_IMAGE#sha256:}" > "$scratch/archive/manifest.json"
-    tar -cf "$scratch/tools.tar" -C "$scratch/archive" manifest.json || return 1
+    printf '[{"Config":"%s.json"}]\n' "${TEST_IMAGE#sha256:}" > "$scratch/archive/manifest.json"
+    printf 'product config\n' > "$scratch/archive/${TEST_IMAGE#sha256:}.json"
+    tar -cf "$scratch/product.tar" -C "$scratch/archive" manifest.json "${TEST_IMAGE#sha256:}.json" || return 1
+    printf '[{"Config":"%s.json"}]\n' "${TEST_TOOLS_IMAGE#sha256:}" > "$scratch/archive/manifest.json"
+    printf 'tools config\n' > "$scratch/archive/${TEST_TOOLS_IMAGE#sha256:}.json"
+    tar -cf "$scratch/tools.tar" -C "$scratch/archive" manifest.json "${TEST_TOOLS_IMAGE#sha256:}.json" || return 1
     sed -i "s#/approved/product.tar#$scratch/product.tar#; s#/approved/tools.tar#$scratch/tools.tar#" "$approval"
     prepare_host_before "$scratch" "$approval" || return 1
     state_dir=$scratch/state/contract
     carrier_create "$approval" "$state_dir" || rc=$?
     [[ $rc == 77 && ! -e $state_dir/state.tsv && ! -e $scratch/run/contract ]] || return 1
+    ! grep -Fq " image load --input $scratch/tools.tar" "$scratch/mutations" || return 1
     rm -rf "$scratch"
+}
+
+case_create_rejects_archive_with_wrong_config_id() {
+    local scratch approval state_dir rc kind product_content tools_content
+    for kind in product tools; do
+        scratch=$(new_scratch); setup_boundaries "$scratch"
+        TEST_IMAGE=sha256:$(printf 'product config\n' | sha256sum | cut -d' ' -f1)
+        TEST_TOOLS_IMAGE=sha256:$(printf 'tools config\n' | sha256sum | cut -d' ' -f1)
+        approval=$scratch/input.tsv; write_approval "$approval" mapping-probe none "$TEST_TOOLS_IMAGE"
+        mkdir -p "$scratch/state" "$scratch/run" "$scratch/archive"
+        product_content='product config'; tools_content='tools config'
+        [[ $kind != product ]] || product_content='wrong product content'
+        [[ $kind != tools ]] || tools_content='wrong tools content'
+        printf '[{"Config":"%s.json","RepoTags":["product:latest"],"Layers":[]}]\n' "${TEST_IMAGE#sha256:}" > "$scratch/archive/manifest.json"
+        printf '%s\n' "$product_content" > "$scratch/archive/${TEST_IMAGE#sha256:}.json"
+        tar -cf "$scratch/product.tar" -C "$scratch/archive" manifest.json "${TEST_IMAGE#sha256:}.json" || return 1
+        printf '[{"Config":"%s.json","RepoTags":["tools:latest"],"Layers":[]}]\n' "${TEST_TOOLS_IMAGE#sha256:}" > "$scratch/archive/manifest.json"
+        printf '%s\n' "$tools_content" > "$scratch/archive/${TEST_TOOLS_IMAGE#sha256:}.json"
+        tar -cf "$scratch/tools.tar" -C "$scratch/archive" manifest.json "${TEST_TOOLS_IMAGE#sha256:}.json" || return 1
+        sed -i "s#/approved/product.tar#$scratch/product.tar#; s#/approved/tools.tar#$scratch/tools.tar#" "$approval"
+        prepare_host_before "$scratch" "$approval" || return 1
+        state_dir=$scratch/state/contract
+        rc=0; carrier_create "$approval" "$state_dir" || rc=$?
+        [[ $rc == 77 && ! -e $state_dir/state.tsv && ! -e $scratch/run/contract && ! -s $scratch/mutations ]] || return 1
+        rm -rf "$scratch"
+    done
 }
 
 case_create_accepts_matching_archive_config_ids() {
     local scratch approval state_dir rc=0
     scratch=$(new_scratch); setup_boundaries "$scratch"
+    TEST_IMAGE=sha256:$(printf 'product config\n' | sha256sum | cut -d' ' -f1)
+    TEST_TOOLS_IMAGE=sha256:$(printf 'tools config\n' | sha256sum | cut -d' ' -f1)
     approval=$scratch/input.tsv; write_approval "$approval" mapping-probe none "$TEST_TOOLS_IMAGE"
     mkdir -p "$scratch/state" "$scratch/run" "$scratch/archive"
     printf '[{"Config":"%s.json","RepoTags":["product:latest"],"Layers":[]}]\n' "${TEST_IMAGE#sha256:}" > "$scratch/archive/manifest.json"
-    tar -cf "$scratch/product.tar" -C "$scratch/archive" manifest.json || return 1
+    printf 'product config\n' > "$scratch/archive/${TEST_IMAGE#sha256:}.json"
+    tar -cf "$scratch/product.tar" -C "$scratch/archive" manifest.json "${TEST_IMAGE#sha256:}.json" || return 1
     printf '[{"Config":"%s.json","RepoTags":["tools:latest"],"Layers":[]}]\n' "${TEST_TOOLS_IMAGE#sha256:}" > "$scratch/archive/manifest.json"
-    tar -cf "$scratch/tools.tar" -C "$scratch/archive" manifest.json || return 1
+    printf 'tools config\n' > "$scratch/archive/${TEST_TOOLS_IMAGE#sha256:}.json"
+    tar -cf "$scratch/tools.tar" -C "$scratch/archive" manifest.json "${TEST_TOOLS_IMAGE#sha256:}.json" || return 1
     sed -i "s#/approved/product.tar#$scratch/product.tar#; s#/approved/tools.tar#$scratch/tools.tar#" "$approval"
     prepare_host_before "$scratch" "$approval" || return 1
     state_dir=$scratch/state/contract
     carrier_create "$approval" "$state_dir" || rc=$?
     [[ $rc == 0 && -f $state_dir/state.tsv ]] || return 1
+    [[ $(grep -n ' image load\| image inspect' "$scratch/mutations" | cut -d: -f2-) == "docker --host unix://$scratch/run/contract/docker.sock image load --input $scratch/product.tar
+docker --host unix://$scratch/run/contract/docker.sock image inspect --format {{.Id}} $TEST_IMAGE
+docker --host unix://$scratch/run/contract/docker.sock image load --input $scratch/tools.tar
+docker --host unix://$scratch/run/contract/docker.sock image inspect --format {{.Id}} $TEST_TOOLS_IMAGE" ]] || return 1
     rm -rf "$scratch"
 }
 
@@ -1277,6 +1330,10 @@ case_carrier_final_written_before_mapping_finalize() {
 }
 
 failed=0
+rc=0
+( case_create_rejects_first_import_without_approved_image ) || rc=$?
+printf '%s EXIT=%s\n' create_rejects_first_import_without_approved_image "$rc"
+[[ $rc == 0 ]] || failed=1
 rc=0
 ( case_create_rejects_archive_with_wrong_config_id ) || rc=$?
 printf '%s EXIT=%s\n' create_rejects_archive_with_wrong_config_id "$rc"
