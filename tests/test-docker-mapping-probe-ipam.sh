@@ -5,13 +5,20 @@ source "$HERE/docker-mapping-probe.sh"
 
 # 用冻结状态与模拟的 Docker inspect 输出覆盖网络身份和创建约束。
 ipam_case() (
-    local mode=$1 expected=$2 rc=0 actual scenario=mapping
-    [[ $mode != probe-label && $mode != probe-wrong-scenario ]] || scenario=mapping-probe
-    MPF_SCENARIO=$scenario
+    local mode=$1 expected=$2 rc=0 actual scenario=mapping-probe
+    MPF_SCENARIO=mapping-probe MPF_RUN_ID=contract
     MP_RUN_ID=contract MP_NETWORK_NAME=gm-contract-m-net MP_CIDR=172.30.240.0/24 MP_GATEWAY=172.30.240.1 MP_BRIDGE=mcontract
+    [[ $mode != mutable-scenario ]] || MPF_SCENARIO=mapping
+    [[ $mode != wrong-profile-run ]] || MP_RUN_ID=other
+    [[ $mode != missing-fixture-run && $mode != load-fixture-run ]] || MPF_RUN_ID=''
+    mapping_fixture_state_load() {
+        [[ $mode != unreadable-fixture-state ]] || return 1
+        [[ $mode != load-fixture-run ]] || MPF_RUN_ID=contract
+        return 0
+    }
     MAPPING_LEDGER_SCENARIO=mapping MAPPING_LEDGER_ROLE=network
     validation_docker() { return 80; }
-    mapping_network_id_load() { printf '%064d\n' 1; }
+    mapping_network_id_load() { [[ $mode != missing-network-id ]] || return 1; printf '%064d\n' 1; }
     mapping_fixture_docker() {
         [[ $1 == network && $2 == inspect && $3 == -f && $5 == "$(printf '%064d' 1)" ]] || return 80
         [[ $4 == '{{.Id}}|{{.Name}}|{{.Internal}}|{{.EnableIPv6}}|{{range .IPAM.Config}}{{.Subnet}}|{{.Gateway}}{{end}}|{{index .Options "com.docker.network.bridge.name"}}|{{index .Labels "gitdaemon.run"}}|{{index .Labels "gitdaemon.scenario"}}|{{index .Labels "gitdaemon.role"}}' ]] || return 80
@@ -19,10 +26,13 @@ ipam_case() (
         case "$mode" in
             probe-wrong-scenario) actual=${actual/\|mapping-probe\|network/\|mapping\|network} ;;
             missing) return 1 ;;
+            empty-facts) actual='' ;;
+            truncated-facts) actual=${actual%|*} ;;
+            empty-run-label) actual=${actual/\|contract\|mapping-probe\|network/\|\|mapping-probe\|network} ;;
             wrong-id) actual="$(printf '%064d' 2)|${actual#*|}" ;;
             wrong-name) actual=${actual/gm-contract-m-net/other-net} ;;
-            wrong-run) actual=${actual/\|contract\|mapping\|network/\|other\|mapping\|network} ;;
-            wrong-scenario) actual=${actual/\|mapping\|network/\|other\|network} ;;
+            wrong-run) actual=${actual/\|contract\|mapping-probe\|network/\|other\|mapping-probe\|network} ;;
+            wrong-scenario) actual=${actual/\|mapping-probe\|network/\|other\|network} ;;
             wrong-role) actual=${actual/%\|network/\|other} ;;
             non-internal) actual=${actual/\|true\|false\|/\|false\|false\|} ;;
             ipv6-enabled) actual=${actual/\|true\|false\|/\|true\|true\|} ;;
@@ -37,7 +47,12 @@ ipam_case() (
 )
 
 failed=0
-for spec in ok:0 probe-label:0 probe-wrong-scenario:80 missing:80 wrong-id:80 wrong-name:80 wrong-run:80 wrong-scenario:80 wrong-role:80 non-internal:80 ipv6-enabled:80 wrong-subnet:80 wrong-gateway:80 wrong-bridge:80; do
+for spec in ok:0 probe-wrong-scenario:1 missing:80 empty-facts:80 truncated-facts:80 empty-run-label:80 wrong-id:1 wrong-name:1 wrong-run:1 wrong-scenario:1 wrong-role:1 non-internal:1 ipv6-enabled:1 wrong-subnet:1 wrong-gateway:1 wrong-bridge:1; do
+    ipam_case "${spec%:*}" "${spec#*:}" || { printf 'FAIL ipam %s\n' "$spec"; failed=1; }
+done
+
+# 即使夹具状态被改写，探针也只接受档案所属的本轮网络。
+for spec in mutable-scenario:0 wrong-profile-run:80 missing-fixture-run:80 load-fixture-run:0 unreadable-fixture-state:80 missing-network-id:80; do
     ipam_case "${spec%:*}" "${spec#*:}" || { printf 'FAIL ipam %s\n' "$spec"; failed=1; }
 done
 
