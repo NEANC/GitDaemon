@@ -50,7 +50,15 @@ mapping_probe_run() {
     mapping_probe_accept "$summary"
 }
 
-mapping_probe_check_ipam() { mapping_network_id_load >/dev/null; }
+# 按冻结 ID 在受验证的 Docker 端点核对网络身份与创建约束。
+mapping_probe_check_ipam() {
+    local id facts
+    [[ -n ${MP_RUN_ID:-} && -n ${MP_NETWORK_NAME:-} && -n ${MP_CIDR:-} && -n ${MP_BRIDGE:-} ]] || return "$MAPPING_PROBE_FAILURE"
+    id=$(mapping_network_id_load) || return "$MAPPING_PROBE_FAILURE"
+    [[ $id =~ ^[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
+    facts=$(mapping_fixture_docker network inspect -f '{{.Id}}|{{.Name}}|{{.Internal}}|{{.EnableIPv6}}|{{range .IPAM.Config}}{{.Subnet}}{{end}}|{{index .Options "com.docker.network.bridge.name"}}|{{index .Labels "gitdaemon.run"}}|{{index .Labels "gitdaemon.scenario"}}|{{index .Labels "gitdaemon.role"}}' "$id") || return "$MAPPING_PROBE_FAILURE"
+    [[ $facts == "$id|$MP_NETWORK_NAME|true|false|$MP_CIDR|$MP_BRIDGE|$MP_RUN_ID|$MAPPING_LEDGER_SCENARIO|$MAPPING_LEDGER_ROLE" ]] || return "$MAPPING_PROBE_FAILURE"
+}
 mapping_probe_check_internal_peer() {
     local peer attachment response rc=0 evidence=${4:-} log exit_file
     [[ -n ${MP_U:-} && -n ${MP_P:-} && -n ${MP_NETWORK_NAME:-} ]] || return "$MAPPING_PROBE_FAILURE"
