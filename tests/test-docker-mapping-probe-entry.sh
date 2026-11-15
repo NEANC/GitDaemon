@@ -118,12 +118,13 @@ probe_contract_docker() {
 # 加载真实库后，仅注入环境授权和 Docker 外部边界，保留所有被测业务函数。
 probe_contract_source() {
     builtin source "$@"
-    if [[ $1 == */docker-resource-ledger.sh && ${CONTRACT_MODE:-} == wrong-gateway ]]; then
+    if [[ $1 == */docker-resource-ledger.sh && ( ${CONTRACT_MODE:-} == wrong-gateway || ${CONTRACT_MODE:-} == missing-internal ) ]]; then
         resource_docker() {
             local -a args=("$@")
             local i
             for ((i=0; i<${#args[@]}; i++)); do
-                if [[ ${args[i]} == --gateway ]]; then args[i+1]=140.82.112.2; fi
+                if [[ ${CONTRACT_MODE:-} == wrong-gateway && ${args[i]} == --gateway ]]; then args[i+1]=140.82.112.2; fi
+                if [[ ${CONTRACT_MODE:-} == missing-internal && ${args[i]} == --internal ]]; then unset 'args[i]'; fi
             done
             validation_docker "${args[@]}"
         }
@@ -233,7 +234,7 @@ probe_entry_case() {
     [[ ! -e $CASE_DIR/probe-summary.tsv && ! -e $CASE_DIR/probe-summary.tsv.tmp && ! -e $CASE_DIR/mapping-full-summary.tsv ]] || return 1
     ! grep -Eq 'NETWORK_START|UNEXPECTED' "$CASE_DIR/events" || return 1
     case "$mode" in
-        ready|wrong-gateway|fixture-fail|wrong-ack|control-fail) grep -q '^READY ' "$CASE_DIR/events" || return 1 ;;
+        ready|wrong-gateway|missing-internal|fixture-fail|wrong-ack|control-fail) grep -q '^READY ' "$CASE_DIR/events" || return 1 ;;
         auth-fail) [[ ! -e $CASE_DIR/docker.log ]] || return 1 ;;
         prepare-fail) ! grep -q '^READY ' "$CASE_DIR/events" || return 1 ;;
     esac
@@ -243,6 +244,12 @@ probe_entry_case() {
         [[ -s $CASE_DIR/internal-peer.raw.log && -f $CASE_DIR/internal-peer.raw.exit ]] || return 1
         [[ $(cat "$CASE_DIR/internal-peer.raw.log") == mapping-upstream-ok && $(cat "$CASE_DIR/internal-peer.raw.exit") == 0 ]] || return 1
         grep -Fq 'exec gm-mtest-probe curl --silent --show-error --fail' "$CASE_DIR/docker.log" || return 1
+    elif [[ $mode == missing-internal ]]; then
+        grep -Fq 'network create ' "$CASE_DIR/docker.log" || return 1
+        ! grep -Fq -- '--internal' "$CASE_DIR/docker.log" || return 1
+        [[ $(cat "$CASE_DIR/lifecycle") == $'prepare\nready\nactivate\nprobe' ]] || return 1
+        [[ ! -e $CASE_DIR/internal-peer.raw.log && ! -e $CASE_DIR/internal-peer.raw.exit ]] || return 1
+        ! grep -Fq 'exec gm-mtest-probe' "$CASE_DIR/docker.log" || return 1
     elif [[ $mode == fixture-fail ]]; then
         [[ $(cat "$CASE_DIR/lifecycle") == $'prepare\nready\nactivate' ]] || return 1
         [[ ! -e $CASE_DIR/internal-peer.raw.log && ! -e $CASE_DIR/internal-peer.raw.exit ]] || return 1
@@ -293,7 +300,7 @@ for spec in container:evidence-verify:gm-mtest-evidence-verify network:witness-n
     ( probe_docker_identity_case "$kind" "$role" "$name" ) || { printf 'IDENTITY RED %s\n' "$spec"; failed=1; }
 done
 ( probe_docker_filter_case ) || { printf 'FILTER RED\n'; failed=1; }
-for spec in ready:80 wrong-gateway:1 fixture-fail:80 wrong-ack:65 control-fail:42 prepare-fail:80 auth-fail:77; do
+for spec in ready:80 wrong-gateway:1 missing-internal:1 fixture-fail:80 wrong-ack:65 control-fail:42 prepare-fail:80 auth-fail:77; do
     ( probe_entry_case "${spec%:*}" "${spec#*:}" ) || failed=1
 done
 ( probe_unimplemented_checks ) || failed=1
