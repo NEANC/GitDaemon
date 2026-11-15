@@ -134,7 +134,7 @@ grep -q -- '-A MSmtest -p tcp --dport 19420 -j RETURN' "$WORK/witness-rules.owne
 
 scenario_calibration_contract() (
     local selected=$1 expected=$2 rc=0
-    MAPPING_PROFILE=$profile MAPPING_ASSERT_GENERATION=gen1 MAPPING_ASSERT_CASE=$selected
+    MAPPING_PROFILE=$profile MAPPING_ASSERT_GENERATION=gen1 MAPPING_ASSERT_CASE=$selected MAPPING_ASSERT_TARGET=cross-network
     MAPPING_ASSERT_CALIBRATED_GENERATION='' MP_WITNESS_CALIBRATED=0
     : > "$WORK/scenario-probes"
     rm -f "$WORK/product-started"
