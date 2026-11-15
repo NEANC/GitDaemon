@@ -44,6 +44,13 @@ carrier_source_sha256() {
           LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1 )
 }
 carrier_dockerd_sha256() { local path; path=$(command -v dockerd) || return 1; carrier_path_sha256 "$path"; }
+carrier_archive_manifest() { tar -xOf "$1" manifest.json; }
+carrier_archive_image_id() {
+    local config
+    config=$(carrier_archive_manifest "$1" | python3 -c 'import json,sys; entries=json.load(sys.stdin); print(entries[0]["Config"] if isinstance(entries,list) and len(entries)==1 else "")') || return 1
+    [[ $config =~ ^[0-9a-f]{64}\.json$ ]] || return 1
+    printf 'sha256:%s\n' "${config%.json}"
+}
 carrier_state_root() { printf '/var/lib/gitdaemon-validation\n'; }
 carrier_runtime_root() { printf '/run/gitdaemon-validation\n'; }
 carrier_holder_namespace() { stat -Lc '%d %i' "/proc/$1/ns/net"; stat -Lc '%d %i' "/proc/$1/ns/mnt"; }
@@ -234,6 +241,8 @@ carrier_create() {
     [[ $(carrier_source_sha256 "$CARRIER_SOURCE_DIR") == "$CARRIER_SOURCE_SHA256" ]] || return 77
     [[ $(carrier_path_sha256 "$product_archive") == "$product_archive_sha" ]] || return 77
     [[ $(carrier_path_sha256 "$tools_archive") == "$tools_archive_sha" ]] || return 77
+    [[ $(carrier_archive_image_id "$product_archive") == "$CARRIER_PRODUCT_IMAGE_ID" ]] || return 77
+    [[ $(carrier_archive_image_id "$tools_archive") == "$CARRIER_TOOLS_IMAGE_ID" ]] || return 77
     [[ $(carrier_dockerd_sha256) == "$dockerd_sha" ]] || return 77
     state_root=$(carrier_state_root); runtime_root=$(carrier_runtime_root)
     [[ $state_dir == "$state_root/$CARRIER_RUN_ID" ]] || return 77

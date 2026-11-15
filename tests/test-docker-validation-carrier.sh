@@ -80,6 +80,13 @@ setup_boundaries() {
     carrier_path_sha256() { printf '%s\n' "$TEST_SHA"; }
     carrier_source_sha256() { printf '%s\n' "$TEST_SHA"; }
     carrier_dockerd_sha256() { printf '%s\n' "$TEST_SHA"; }
+    carrier_archive_manifest() {
+        if [[ -f $1 ]]; then
+            tar -xOf "$1" manifest.json
+        else
+            printf '[{"Config":"%s.json"}]\n' "${TEST_IMAGE#sha256:}"
+        fi
+    }
 }
 
 # 创建与审批身份匹配的完整宿主前置快照。
@@ -114,6 +121,13 @@ case_create_builds_bound_state() {
 case_create_imports_approved_archives_and_checks_ids() {
     local scratch approval state_dir rc=0
     scratch=$(new_scratch); setup_boundaries "$scratch"
+    carrier_archive_manifest() {
+        if [[ $1 == /approved/tools.tar ]]; then
+            printf '[{"Config":"%s.json"}]\n' "${TEST_TOOLS_IMAGE#sha256:}"
+        else
+            printf '[{"Config":"%s.json"}]\n' "${TEST_IMAGE#sha256:}"
+        fi
+    }
     approval=$scratch/input.tsv; write_approval "$approval" mapping-probe none "$TEST_TOOLS_IMAGE"
     mkdir -p "$scratch/state" "$scratch/run"
     prepare_host_before "$scratch" "$approval" || return 1
@@ -127,6 +141,40 @@ case_create_imports_approved_archives_and_checks_ids() {
     grep -Fqx "docker --host unix://$scratch/run/contract/docker.sock image inspect --format {{.Id}} $TEST_TOOLS_IMAGE" "$scratch/mutations" || return 1
     [[ $(grep -c ' image inspect --format {{.Id}} sha256:' "$scratch/mutations") == 2 ]] || return 1
     grep -Fqx '{"storage-driver":"vfs"}' "$state_dir/daemon.json" || return 1
+    rm -rf "$scratch"
+}
+
+case_create_rejects_archive_with_wrong_config_id() {
+    local scratch approval state_dir rc=0
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/input.tsv; write_approval "$approval" mapping-probe none "$TEST_TOOLS_IMAGE"
+    mkdir -p "$scratch/state" "$scratch/run" "$scratch/archive"
+    printf '[{"Config":"%s.json","RepoTags":["product:latest"],"Layers":[]}]\n' "${TEST_IMAGE#sha256:}" > "$scratch/archive/manifest.json"
+    tar -cf "$scratch/product.tar" -C "$scratch/archive" manifest.json || return 1
+    printf '[{"Config":"%s.json","RepoTags":["tools:latest"],"Layers":[]}]\n' "${TEST_IMAGE#sha256:}" > "$scratch/archive/manifest.json"
+    tar -cf "$scratch/tools.tar" -C "$scratch/archive" manifest.json || return 1
+    sed -i "s#/approved/product.tar#$scratch/product.tar#; s#/approved/tools.tar#$scratch/tools.tar#" "$approval"
+    prepare_host_before "$scratch" "$approval" || return 1
+    state_dir=$scratch/state/contract
+    carrier_create "$approval" "$state_dir" || rc=$?
+    [[ $rc == 77 && ! -e $state_dir/state.tsv && ! -e $scratch/run/contract ]] || return 1
+    rm -rf "$scratch"
+}
+
+case_create_accepts_matching_archive_config_ids() {
+    local scratch approval state_dir rc=0
+    scratch=$(new_scratch); setup_boundaries "$scratch"
+    approval=$scratch/input.tsv; write_approval "$approval" mapping-probe none "$TEST_TOOLS_IMAGE"
+    mkdir -p "$scratch/state" "$scratch/run" "$scratch/archive"
+    printf '[{"Config":"%s.json","RepoTags":["product:latest"],"Layers":[]}]\n' "${TEST_IMAGE#sha256:}" > "$scratch/archive/manifest.json"
+    tar -cf "$scratch/product.tar" -C "$scratch/archive" manifest.json || return 1
+    printf '[{"Config":"%s.json","RepoTags":["tools:latest"],"Layers":[]}]\n' "${TEST_TOOLS_IMAGE#sha256:}" > "$scratch/archive/manifest.json"
+    tar -cf "$scratch/tools.tar" -C "$scratch/archive" manifest.json || return 1
+    sed -i "s#/approved/product.tar#$scratch/product.tar#; s#/approved/tools.tar#$scratch/tools.tar#" "$approval"
+    prepare_host_before "$scratch" "$approval" || return 1
+    state_dir=$scratch/state/contract
+    carrier_create "$approval" "$state_dir" || rc=$?
+    [[ $rc == 0 && -f $state_dir/state.tsv ]] || return 1
     rm -rf "$scratch"
 }
 
@@ -1229,6 +1277,14 @@ case_carrier_final_written_before_mapping_finalize() {
 }
 
 failed=0
+rc=0
+( case_create_rejects_archive_with_wrong_config_id ) || rc=$?
+printf '%s EXIT=%s\n' create_rejects_archive_with_wrong_config_id "$rc"
+[[ $rc == 0 ]] || failed=1
+rc=0
+( case_create_accepts_matching_archive_config_ids ) || rc=$?
+printf '%s EXIT=%s\n' create_accepts_matching_archive_config_ids "$rc"
+[[ $rc == 0 ]] || failed=1
 rc=0
 ( case_full_failed_primary_stops_holder_and_preserves_exit ) || rc=$?
 printf '%s EXIT=%s\n' full_failed_primary_stops_holder_and_preserves_exit "$rc"
