@@ -67,6 +67,7 @@ mapping_control_request() {
         "$TARGET" "$seq" "$2" "$3" "$4" \
         "$(sha256sum "$root/mapping-snapshot-$seq.rules" | cut -d' ' -f1)" \
         "$(sha256sum "$root/mapping-snapshot-$seq.witness" | cut -d' ' -f1)" > "$root/mapping-snapshot-$seq.receipt"
+    [[ ${MODE:-} != tampered-receipt || $seq != 2 ]] || sed -i '1s/^target\t.*/target\tforeign/' "$root/mapping-snapshot-$seq.receipt"
     [[ ${MODE:-} != missing-receipt || $seq != 2 ]] || rm "$root/mapping-snapshot-$seq.receipt"
 }
 
@@ -84,13 +85,13 @@ mapping_probe_egress() { [[ $1 == "$PRODUCT_ID" && $2 == gen1 && $3 == "$TARGET"
 
 # 在各自独立的账本及证据目录上检查成功和拒绝路径。
 check_case() (
-    local mode=$1 expected=$2 rc=0 root=$WORK/$1 seq
+    local target=$1 mode=$2 expected=$3 rc=0 root=$WORK/$1/$2 seq
     mkdir -p "$root/control/resources" "$root/evidence"
     IT_CONTROL_DIR=$root/control IT_EVIDENCE_DIR=$root/evidence
     RESOURCE_LEDGER_DIR=$root/control/resources RESOURCE_RUN=mtest
     IT_RUN_ID=mtest MPF_SCENARIO=mapping-fallback-isolation
     MP_WITNESS_CALIBRATED=1 MAPPING_ASSERT_CALIBRATED_GENERATION=gen1 MAPPING_ASSERT_GENERATION=gen1
-    MP_NETWORK_ID=netid-abc MAPPING_ASSERT_TARGET=cross-network TARGET=cross-network
+    MP_NETWORK_ID=netid-abc MAPPING_ASSERT_TARGET=$target TARGET=$target
     INSPECT_ID=$PRODUCT_ID BRIDGE=mmtest CONTROL_SEQ=0 PROBED=0 MODE=$mode
     write_profile "$root/profile.tsv"
     printf '1\tregister\tcontainer\t%s\tmtest\tmapping-fallback-isolation\tproduct\thash\t%s\t\n' "$PRODUCT_ID" "$PRODUCT_ID" > "$RESOURCE_LEDGER_DIR/ledger.tsv"
@@ -106,24 +107,26 @@ check_case() (
     if [[ $mode == valid ]]; then
         [[ $CONTROL_SEQ == 5 && $PROBED == 1 ]] || return 1
         for seq in calibration.before calibration.after negative before after; do
-            [[ -s $root/evidence/isolation/cross-network/$seq.rules && -s $root/evidence/isolation/cross-network/$seq.witness && -s $root/evidence/isolation/cross-network/$seq.receipt ]] || return 1
+            [[ -s $root/evidence/isolation/$target/$seq.rules && -s $root/evidence/isolation/$target/$seq.witness && -s $root/evidence/isolation/$target/$seq.receipt ]] || return 1
         done
-        local receipt=$root/evidence/isolation/cross-network/after.receipt
-        grep -Fxq $'target\tcross-network' "$receipt" || return 1
+        local receipt=$root/evidence/isolation/$target/after.receipt
+        grep -Fxq "$(printf 'target\t%s' "$target")" "$receipt" || return 1
         grep -Fxq $'seq\t5' "$receipt" || return 1
         grep -Fxq "$(printf 'profile_sha256\t%s' "$MP_PROFILE_SHA256")" "$receipt" || return 1
-        grep -Fxq "$(printf 'rules_sha256\t%s' "$(sha256sum "$root/evidence/isolation/cross-network/after.rules" | cut -d' ' -f1)")" "$receipt" || return 1
+        grep -Fxq "$(printf 'rules_sha256\t%s' "$(sha256sum "$root/evidence/isolation/$target/after.rules" | cut -d' ' -f1)")" "$receipt" || return 1
     else
         [[ $PROBED == 0 || $mode == wrong-bridge || $mode == receiver-growth ]] || return 1
     fi
 )
 
 failed=0
-for case in 'valid 0' 'uncalibrated 1' 'wrong-generation 1' 'wrong-product 80' 'wrong-ledger 80' 'no-growth 1' 'missing-receipt 80' 'receiver-growth 1' 'wrong-bridge 1'; do
-    read -r mode expected <<< "$case"
-    rc=0
-    check_case "$mode" "$expected" || rc=$?
-    printf '%s EXIT=%s\n' "$mode" "$rc"
-    [[ $rc == 0 ]] || failed=1
+for target in $MAPPING_WITNESS_KEYS; do
+    for case in 'valid 0' 'uncalibrated 1' 'wrong-generation 1' 'wrong-product 80' 'wrong-ledger 80' 'no-growth 1' 'missing-receipt 80' 'tampered-receipt 1' 'receiver-growth 1' 'wrong-bridge 1'; do
+        read -r mode expected <<< "$case"
+        rc=0
+        check_case "$target" "$mode" "$expected" || rc=$?
+        printf '%s %s EXIT=%s\n' "$target" "$mode" "$rc"
+        [[ $rc == 0 ]] || failed=1
+    done
 done
 exit "$failed"
