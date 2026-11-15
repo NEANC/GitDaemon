@@ -239,6 +239,8 @@ probe_entry_case() {
         prepare-fail) ! grep -q '^READY ' "$CASE_DIR/events" || return 1 ;;
     esac
     if [[ $mode == ready ]]; then
+        grep -Fq 'create --label gitdaemon.run=mtest --label gitdaemon.scenario=mapping-probe --label gitdaemon.role=evidence-image-check' "$CASE_DIR/docker.log" || return 1
+        grep -Fq 'create --label gitdaemon.run=mtest --label gitdaemon.scenario=mapping-probe --label gitdaemon.role=evidence-init' "$CASE_DIR/docker.log" || return 1
         [[ $(grep -Fc "start -a $(printf '%s' 'container:gm-mtest-evidence-verify' | sha256sum | cut -d' ' -f1)" "$CASE_DIR/docker.log") == 1 ]] || return 1
         [[ $(cat "$CASE_DIR/lifecycle") == $'prepare\nready\nactivate\nprobe' ]] || return 1
         [[ -s $CASE_DIR/internal-peer.raw.log && -f $CASE_DIR/internal-peer.raw.exit ]] || return 1
@@ -282,6 +284,31 @@ probe_unimplemented_checks() {
     return "$failed"
 }
 
+# 资产准备早于状态文件装载时，助手须沿用传入场景及其标签。
+probe_evidence_prepare_before_state_load() (
+    source "$HERE/docker-mapping-fixture.sh"
+    export CASE_DIR=$WORK/evidence-before-state
+    mkdir -p "$CASE_DIR"
+    MP_RUN_ID=mtest MPF_SCENARIO=''
+    resource_ledger_dir() { printf '%s\n' "$CASE_DIR"; }
+    resource_exists() { return 1; }
+    resource_create_register() {
+        local kind=$1 scenario=$2 role=$3
+        shift 4
+        printf '%s %s %s %s\n' "$kind" "$scenario" "$role" "$*" >> "$CASE_DIR/created"
+        RESOURCE_CREATED_ID="created-$role"
+    }
+    resource_docker() {
+        if [[ $1 == start && $3 == created-evidence-image-check ]]; then printf '10001:10001\n'; fi
+    }
+    resource_remove() { return 0; }
+    mapping_evidence_volume_prepare tools mapping-probe || return 1
+    [[ $(wc -l < "$CASE_DIR/created") == 3 ]] || return 1
+    ! grep -v ' mapping-probe ' "$CASE_DIR/created" || return 1
+    grep -Fq -- '--label gitdaemon.scenario=mapping-probe --label gitdaemon.role=evidence-image-check' "$CASE_DIR/created" || return 1
+    grep -Fq -- '--label gitdaemon.scenario=mapping-probe --label gitdaemon.role=evidence-init' "$CASE_DIR/created" || return 1
+)
+
 {
     declare -f probe_contract_docker probe_contract_source
     printf 'source() { probe_contract_source "$@"; }\n'
@@ -300,6 +327,7 @@ for spec in container:evidence-verify:gm-mtest-evidence-verify network:witness-n
     ( probe_docker_identity_case "$kind" "$role" "$name" ) || { printf 'IDENTITY RED %s\n' "$spec"; failed=1; }
 done
 ( probe_docker_filter_case ) || { printf 'FILTER RED\n'; failed=1; }
+( probe_evidence_prepare_before_state_load ) || { printf 'EVIDENCE_PREPARE RED\n'; failed=1; }
 for spec in ready:80 wrong-gateway:1 missing-internal:1 fixture-fail:80 wrong-ack:65 control-fail:42 prepare-fail:80 auth-fail:77; do
     ( probe_entry_case "${spec%:*}" "${spec#*:}" ) || failed=1
 done

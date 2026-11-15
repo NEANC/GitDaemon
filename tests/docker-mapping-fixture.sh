@@ -282,7 +282,7 @@ mapping_prepare() {
     mapping_profile_load "$profile" || return 80
     ledger=$(resource_ledger_dir) || return 80
     mapping_assets_prepare "$profile" "$scenario" "$product_image" "$ledger" || return 80
-    mapping_evidence_volume_prepare "$tools_image" || return 80
+    mapping_evidence_volume_prepare "$tools_image" "$scenario" || return 80
     mapping_evidence_volume_verify "$tools_image" || return 80
     mapping_network_create "$profile" "$ledger" "$scenario" >/dev/null || return 80
     mapping_fixture_precheck || return 80
@@ -1079,7 +1079,7 @@ mapping_evidence_volume() {
 # 创建、登记、运行并删除一个封闭的 network-none 证据卷助手。
 mapping_evidence_helper_run() {
     local role=${1:-} image=${2:-} mount=${3:-} script=${4:-} output=${5:-}
-    local scenario=${MPF_SCENARIO:-$MAPPING_LEDGER_SCENARIO} id rc=0 remove_rc=0
+    local scenario=${6:-${MPF_SCENARIO:-$MAPPING_LEDGER_SCENARIO}} id rc=0 remove_rc=0
     [[ -n $role && -n $image && -n $script && -n $output ]] || return "$MAPPING_FAILURE"
     mapping_scenario_valid "$scenario" || return "$MAPPING_FAILURE"
     RESOURCE_LEDGER_DIR=$(resource_ledger_dir) RESOURCE_RUN=$(mapping_fixture_run_id)
@@ -1100,15 +1100,15 @@ mapping_evidence_helper_run() {
 
 # 以镜像内 10001 所有目录的空卷 copy-up 初始化本轮证据卷。
 mapping_evidence_volume_prepare() {
-    local image=${1:-} volume ledger scenario check_output init_output
+    local image=${1:-} scenario=${2:-${MPF_SCENARIO:-$MAPPING_LEDGER_SCENARIO}} volume ledger check_output init_output
     [[ -n $image ]] || return "$MAPPING_FAILURE"
+    mapping_scenario_valid "$scenario" || return "$MAPPING_FAILURE"
     volume=$(mapping_evidence_volume) || return "$MAPPING_FAILURE"
     ledger=$(resource_ledger_dir) || return "$MAPPING_FAILURE"
-    scenario=${MPF_SCENARIO:-$MAPPING_LEDGER_SCENARIO}
     check_output=$(mktemp) || return "$MAPPING_FAILURE"
     init_output=$(mktemp) || { rm -f "$check_output"; return "$MAPPING_FAILURE"; }
     if ! mapping_evidence_helper_run evidence-image-check "$image" '' \
-        "test -d '$MAPPING_FIXTURE_MOUNT' && test ! -L '$MAPPING_FIXTURE_MOUNT' && test -w '$MAPPING_FIXTURE_MOUNT' && stat -c '%u:%g' '$MAPPING_FIXTURE_MOUNT'" "$check_output"; then
+        "test -d '$MAPPING_FIXTURE_MOUNT' && test ! -L '$MAPPING_FIXTURE_MOUNT' && test -w '$MAPPING_FIXTURE_MOUNT' && stat -c '%u:%g' '$MAPPING_FIXTURE_MOUNT'" "$check_output" "$scenario"; then
         rm -f "$check_output" "$init_output"
         return "$MAPPING_FAILURE"
     fi
@@ -1131,7 +1131,7 @@ mapping_evidence_volume_prepare() {
         --label "gitdaemon.role=$MAPPING_EVIDENCE_VOLUME_ROLE" \
         "$volume" || { rm -f "$check_output" "$init_output"; return "$MAPPING_FAILURE"; }
     if ! mapping_evidence_helper_run evidence-init "$image" "$volume:$MAPPING_FIXTURE_MOUNT" \
-        "test \"\$(stat -c '%u:%g' '$MAPPING_FIXTURE_MOUNT')\" = 10001:10001" "$init_output"; then
+        "test \"\$(stat -c '%u:%g' '$MAPPING_FIXTURE_MOUNT')\" = 10001:10001" "$init_output" "$scenario"; then
         rm -f "$check_output" "$init_output"
         return "$MAPPING_FAILURE"
     fi
