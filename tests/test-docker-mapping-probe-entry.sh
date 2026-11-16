@@ -6,11 +6,15 @@ trap 'rm -rf "$WORK"' EXIT
 
 # 模拟 Docker 外部事实，所有对象只存于本例临时目录，不运行容器命令。
 probe_contract_docker() {
-    local kind='' action=${1:-} arg id name role='' scenario='' run='' format='' network='' file object_kind='' filter='' named=0
-    local subnet='' gateway='' bridge='' internal=false ipv6=false
+    local kind='' action=${1:-} arg id name role='' scenario='' run='' format='' network='' network_id='' file object_kind='' filter='' named=0
+    local subnet='' gateway='' bridge='' internal=false ipv6=false image='' ip=''
     printf '%s\n' "$*" >> "$CASE_DIR/docker.log"
     case "$action" in
         volume|network) kind=$action; shift; action=${1:-} ;;
+        image)
+            [[ ${2:-} == inspect && ${3:-} == -f && ${4:-} == '{{.Id}}' && $# == 5 ]] || return 98
+            printf 'sha256:%s\n' "$(printf '%s' "$5" | sha256sum | cut -d' ' -f1)"
+            return 0 ;;
     esac
     shift || return 98
     case "$action" in
@@ -50,12 +54,14 @@ probe_contract_docker() {
                     --gateway) gateway=$1; shift ;;
                     -o) bridge=${1#com.docker.network.bridge.name=}; shift ;;
                     --name) name=$1; named=1; shift ;;
+                    --ip) ip=$1; shift ;;
+                    product|tools) image=$arg ;;
                 esac
             done
             [[ $kind != container || $named == 1 ]] || name="gm-$run-$role"
             id=$name
             [[ $kind == volume ]] || id=$(printf '%s' "$kind:$name" | sha256sum | cut -d' ' -f1)
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$scenario" "$role" "$network" "$name" "$kind" "$subnet" "$gateway" "$bridge" "$internal" "$ipv6" > "$CASE_DIR/objects/$id"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$scenario" "$role" "$network" "$name" "$kind" "$subnet" "$gateway" "$bridge" "$internal" "$ipv6" "$image" "$ip" > "$CASE_DIR/objects/$id"
             printf '%s\n' "$id"
             ;;
         inspect)
@@ -83,8 +89,18 @@ probe_contract_docker() {
                 '{{.Name}}') name=$(cut -f5 "$CASE_DIR/objects/$id"); printf '%s\n' "${name:-$id}" ;;
                 *gitdaemon.run*) cut -f1-3 "$CASE_DIR/objects/$id" ;;
                 '{{.State.Running}}') printf 'true\n' ;;
+                '{{.HostConfig.NetworkMode}}|{{.State.Running}}|{{.Image}}|{{(index .NetworkSettings.Networks "gm-mtest-m-net").NetworkID}}|{{(index .NetworkSettings.Networks "gm-mtest-m-net").IPAddress}}')
+                    [[ $(cut -f6 "$CASE_DIR/objects/$id") == container ]] || return 98
+                    network=$(cut -f4 "$CASE_DIR/objects/$id")
+                    image=$(cut -f12 "$CASE_DIR/objects/$id")
+                    ip=$(cut -f13 "$CASE_DIR/objects/$id")
+                    network_id=$(printf '%s' 'network:gm-mtest-m-net' | sha256sum | cut -d' ' -f1)
+                    printf '%s|true|sha256:%s|%s|%s\n' "$network" "$(printf '%s' "$image" | sha256sum | cut -d' ' -f1)" "$network_id" "$ip" ;;
                 '{{range $name,$net := .NetworkSettings.Networks}}{{$name}} {{$net.IPAddress}}{{end}}') printf 'gm-mtest-m-net 140.82.112.10\n' ;;
                 '{{.CreatedAt}}|'*) printf 'created|local|/volumes/%s|labels\n' "$id" ;;
+                '{{range .Mounts}}{{if eq .Name "gm-mtest-mapping-evidence"}}{{.Name}}|{{.Destination}}|{{.RW}}{{println}}{{end}}{{end}}')
+                    [[ $(cut -f3 "$CASE_DIR/objects/$id") == evidence-verify ]] || return 98
+                    printf 'gm-mtest-mapping-evidence|/ev|true\n' ;;
                 '{{json .Mounts}}') printf '[{"Destination":"/ev","RW":true}]\n' ;;
                 *) printf '{"id":"%s"}\n' "$id" ;;
             esac
@@ -101,7 +117,7 @@ probe_contract_docker() {
             [[ ${CONTRACT_MODE:-} != fixture-fail || $role != probe ]] || return 42
             case "$role" in
                 evidence-image-check) printf '10001:10001\n' ;;
-                evidence-verify) printf 'owner=10001:10001\nwrite=PASS\nfifo=PASS\n' ;;
+                evidence-verify) printf 'payload-append\nuid=10001 gid=10001\nowner=10001:10001\nwrite=PASS\nfifo=PASS\n' ;;
             esac
             ;;
         exec)
