@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+HERE=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "$HERE/docker-mapping-fixture.sh"
+source "$HERE/docker-mapping-probe.sh"
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# 以无 Docker 替身模拟登记 P、X 和代理接受端口的 CONNECT 计数。
+mapping_fixture_state_load() { return 0; }
+resource_ledger_dir() { printf '%s\n' "$WORK/ledger"; }
+resource_ledger_load() { declare -gA RESOURCE_LEDGER_ACTIVE=(["container|$(printf '%064d' 1)"]='1|mapping-probe|probe|hash|digest|contract'); }
+resource_verify_object() { [[ $* == "container $(printf '%064d' 1) mapping-probe probe digest" ]]; }
+mapping_network_id_load() { printf '%064d\n' 2; }
+mapping_proxy_count_read_remote() {
+    [[ $1 == 8443 && $MPF_SCENARIO == mapping-probe ]] || return 9
+    [[ $CASE_MODE != missing-count ]] || return 9
+    if [[ $CASE_MODE == invalid-count ]]; then printf 'invalid\n'; else cat "$WORK/count"; fi
+}
+validation_docker() {
+    printf '%s\n' "$*" >> "$WORK/calls"
+    if [[ $1 == inspect && $3 == '{{.Id}}' ]]; then printf '%064d\n' 1; return; fi
+    if [[ $1 == image && $2 == inspect ]]; then printf 'sha256:%064d\n' 4; return; fi
+    if [[ $1 == inspect ]]; then
+        printf 'gm-contract-m-net|true|sha256:%064d|%064d|172.30.240.10\n' 4 2
+        return
+    fi
+    [[ $1 == exec && $2 == gm-contract-probe && $3 == curl ]] || return 98
+    [[ $* == *'--proxytunnel'* && $* == *'--cacert /ca/upstream-ca.crt'* && $* == *'https://github.com/health.txt'* ]] || return 98
+    [[ $* == *'--proxy-cacert /ca/proxy-ca.crt'* || $* == *'--proxy-cacert /ca/upstream-ca.crt'* ]] || return 98
+    [[ $* == *'--resolve gm-proxy:8443:172.30.240.12'* || $* == *'--resolve wrong.gm-proxy:8443:172.30.240.12'* ]] || return 98
+    [[ $* != *'--insecure'* && $* != *'--proxy-insecure'* && $* != *'8444'* ]] || return 98
+    if [[ $* == *'--proxy-cacert /ca/upstream-ca.crt'* || $* == *'https://wrong.gm-proxy:8443'* ]]; then
+        if [[ $CASE_MODE == accepted-bad-ca && $* == *'--proxy-cacert /ca/upstream-ca.crt'* ]] ||
+           [[ $CASE_MODE == accepted-bad-san && $* == *'https://wrong.gm-proxy:8443'* ]]; then
+            ( set +C; printf '2\n' > "$WORK/count" )
+        fi
+        if [[ $CASE_MODE == false-success ]]; then printf 'mapping-upstream-ok\n'; return 0; fi
+        printf 'curl: (60) SSL certificate problem: certificate verify failed\n' >&2
+        if [[ $CASE_MODE == wrong-exit ]]; then return 7; fi
+        return 60
+    fi
+    ( set +C; printf '1\n' > "$WORK/count" )
+    if [[ $CASE_MODE == wrong-health ]]; then printf 'unrelated\n'; else printf 'mapping-upstream-ok\n'; fi
+}
+
+# 每种变异单独取证，核查原始退出码、外层证书限制和拒绝前零 CONNECT。
+proxy_tls_case() (
+    local mode=$1 expected=$2 rc=0
+    CASE_MODE=$mode IT_NETWORK_GUARD_READY=1 MAPPING_GENERATION=g1 MAPPING_ACK_GENERATION=g1
+    MP_RUN_ID=contract MP_P=172.30.240.10 MP_X=172.30.240.12 MP_NETWORK_NAME=gm-contract-m-net
+    MPF_RUN_ID=contract MPF_SCENARIO=mapping-probe MPF_PRODUCT_IMAGE=product:stable MPF_TOOLS_IMAGE=tools:stable
+    MAPPING_PROXY_HOST=gm-proxy MAPPING_PROXY_ACCEPT_PORT=8443 MAPPING_UPSTREAM_HOST=github.com
+    MAPPING_CLIENT_PROXY_CA=/ca/proxy-ca.crt MAPPING_CLIENT_UPSTREAM_CA=/ca/upstream-ca.crt
+    printf '0\n' > "$WORK/count"
+    : > "$WORK/calls"
+    local evidence=$WORK/$mode
+    mkdir -p "$evidence"
+    mapping_probe_check_proxy_tls profile product:stable tools:stable "$evidence" || rc=$?
+    [[ $rc == "$expected" ]] || { printf '%s expected %s got %s\n' "$mode" "$expected" "$rc"; return 1; }
+    if [[ $mode == ok ]]; then
+        [[ $(cat "$evidence/proxy-tls-good.exit") == 0 && $(cat "$evidence/proxy-tls-ca.exit") == 60 && $(cat "$evidence/proxy-tls-san.exit") == 60 ]] || return 1
+        [[ $(cat "$evidence/proxy-tls-good.before") == 0 && $(cat "$evidence/proxy-tls-good.after") == 1 ]] || return 1
+        [[ $(cat "$evidence/proxy-tls-ca.before") == 1 && $(cat "$evidence/proxy-tls-ca.after") == 1 ]] || return 1
+        [[ $(cat "$evidence/proxy-tls-san.before") == 1 && $(cat "$evidence/proxy-tls-san.after") == 1 ]] || return 1
+        [[ $(cat "$evidence/proxy-tls-good.stdout") == mapping-upstream-ok && -s $evidence/proxy-tls-ca.stderr && -s $evidence/proxy-tls-san.stderr ]] || return 1
+        [[ $(wc -l < "$WORK/calls") == 6 ]] || return 1
+    fi
+)
+
+failed=0
+for spec in ok:0 accepted-bad-ca:1 accepted-bad-san:1 false-success:1 wrong-exit:1 wrong-health:80 missing-count:80 invalid-count:80; do
+    proxy_tls_case "${spec%:*}" "${spec#*:}" || { printf 'FAIL proxy_tls %s\n' "$spec"; failed=1; }
+done
+exit "$failed"

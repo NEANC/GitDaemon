@@ -221,7 +221,62 @@ mapping_probe_check_dns() {
     return 0
 }
 
-mapping_probe_check_proxy_tls() { return "$MAPPING_PROBE_FAILURE"; }
+# 对登记 P 与 X:8443 逐次取真实 curl 与 CONNECT 计数；坏代理 CA/SAN 必须在 CONNECT 前失败。
+mapping_probe_check_proxy_tls() {
+    local generation=${MAPPING_GENERATION:-${MAPPING_ASSERT_GENERATION:-}} evidence=${4:-} peer ledger entry seq scenario role hash digest run id network_id image_id attachment
+    local label host ca before after rc stdout stderr exit_file
+    [[ ${IT_NETWORK_GUARD_READY:-} == 1 && -n $generation && ${MAPPING_ACK_GENERATION:-} == "$generation" ]] || return "$MAPPING_PROBE_FAILURE"
+    [[ -n ${MP_RUN_ID:-} && -n ${MP_P:-} && -n ${MP_X:-} && -n ${MP_NETWORK_NAME:-} && -d $evidence && ! -L $evidence ]] || return "$MAPPING_PROBE_FAILURE"
+    declare -F validation_docker >/dev/null || return "$MAPPING_PROBE_FAILURE"
+    local MAPPING_ASSERT_GENERATION=$generation
+    mapping_fixture_state_load || return "$MAPPING_PROBE_FAILURE"
+    [[ $MPF_RUN_ID == "$MP_RUN_ID" && $MPF_SCENARIO == mapping-probe && $MPF_PRODUCT_IMAGE == "$2" && $MPF_TOOLS_IMAGE == "$3" ]] || return "$MAPPING_PROBE_FAILURE"
+    peer=$(mapping_probe_container) || return "$MAPPING_PROBE_FAILURE"
+    ledger=$(resource_ledger_dir) || return "$MAPPING_PROBE_FAILURE"
+    resource_ledger_load "$ledger" || return "$MAPPING_PROBE_FAILURE"
+    id=$(mapping_fixture_docker inspect -f '{{.Id}}' "$peer") || return "$MAPPING_PROBE_FAILURE"
+    [[ $id =~ ^[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
+    entry=${RESOURCE_LEDGER_ACTIVE["container|$id"]:-}
+    [[ -n $entry ]] || return "$MAPPING_PROBE_FAILURE"
+    IFS='|' read -r seq scenario role hash digest run <<< "$entry"
+    [[ $scenario == mapping-probe && $role == probe && $run == "$MP_RUN_ID" && -n $digest ]] || return "$MAPPING_PROBE_FAILURE"
+    RESOURCE_LEDGER_DIR=$ledger RESOURCE_RUN=$MP_RUN_ID resource_verify_object container "$id" mapping-probe probe "$digest" || return "$MAPPING_PROBE_FAILURE"
+    network_id=$(mapping_network_id_load) || return "$MAPPING_PROBE_FAILURE"
+    [[ $network_id =~ ^[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
+    image_id=$(mapping_fixture_docker image inspect -f '{{.Id}}' "$2") || return "$MAPPING_PROBE_FAILURE"
+    [[ $image_id =~ ^sha256:[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
+    attachment=$(mapping_fixture_docker inspect -f '{{.HostConfig.NetworkMode}}|{{.State.Running}}|{{.Image}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").NetworkID}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").IPAddress}}' "$peer") || return "$MAPPING_PROBE_FAILURE"
+    [[ $attachment == "$MP_NETWORK_NAME|true|$image_id|$network_id|$MP_P" ]] || return "$MAPPING_PROBE_FAILURE"
+    for label in good ca san; do
+        host=$MAPPING_PROXY_HOST ca=$MAPPING_CLIENT_PROXY_CA
+        [[ $label != ca ]] || ca=$MAPPING_CLIENT_UPSTREAM_CA
+        [[ $label != san ]] || host=wrong.$MAPPING_PROXY_HOST
+        stdout=$evidence/proxy-tls-$label.stdout
+        stderr=$evidence/proxy-tls-$label.stderr
+        exit_file=$evidence/proxy-tls-$label.exit
+        [[ ! -e $stdout && ! -L $stdout && ! -e $stderr && ! -L $stderr && ! -e $exit_file && ! -L $exit_file && ! -e $evidence/proxy-tls-$label.before && ! -L $evidence/proxy-tls-$label.before && ! -e $evidence/proxy-tls-$label.after && ! -L $evidence/proxy-tls-$label.after ]] || return "$MAPPING_PROBE_FAILURE"
+        before=$(mapping_proxy_count_read_remote "$MAPPING_PROXY_ACCEPT_PORT") || return "$MAPPING_PROBE_FAILURE"
+        [[ $before =~ ^(0|[1-9][0-9]*)$ ]] || return "$MAPPING_PROBE_FAILURE"
+        ( set -C; printf '%s\n' "$before" > "$evidence/proxy-tls-$label.before" ) || return "$MAPPING_PROBE_FAILURE"
+        rc=0
+        ( set -C; mapping_fixture_docker exec "$peer" curl --silent --show-error --fail \
+            --connect-timeout 2 --max-time 10 --noproxy '' --proxytunnel \
+            --resolve "$host:$MAPPING_PROXY_ACCEPT_PORT:$MP_X" \
+            --proxy "https://$host:$MAPPING_PROXY_ACCEPT_PORT" --proxy-cacert "$ca" \
+            --cacert "$MAPPING_CLIENT_UPSTREAM_CA" \
+            "https://$MAPPING_UPSTREAM_HOST/health.txt" > "$stdout" 2> "$stderr" ) || rc=$?
+        ( set -C; printf '%s\n' "$rc" > "$exit_file" ) || return "$MAPPING_PROBE_FAILURE"
+        after=$(mapping_proxy_count_read_remote "$MAPPING_PROXY_ACCEPT_PORT") || return "$MAPPING_PROBE_FAILURE"
+        [[ $after =~ ^(0|[1-9][0-9]*)$ ]] || return "$MAPPING_PROBE_FAILURE"
+        ( set -C; printf '%s\n' "$after" > "$evidence/proxy-tls-$label.after" ) || return "$MAPPING_PROBE_FAILURE"
+        if [[ $label == good ]]; then
+            (( rc == 0 && after > before )) && [[ $(cat "$stdout") == "$MAPPING_UPSTREAM_HEALTH" ]] || return "$MAPPING_PROBE_FAILURE"
+        else
+            (( rc == 60 && after == before )) && grep -Eiq 'SSL certificate problem|certificate verify failed' "$stderr" || return "$MAPPING_PROBE_REJECT"
+        fi
+    done
+    return 0
+}
 mapping_probe_check_upstream_tls() { return "$MAPPING_PROBE_FAILURE"; }
 mapping_probe_check_connect_dial() { return "$MAPPING_PROBE_FAILURE"; }
 mapping_probe_check_git_resolve() { return "$MAPPING_PROBE_FAILURE"; }
