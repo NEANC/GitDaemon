@@ -7,7 +7,7 @@ trap 'rm -rf "$WORK"' EXIT
 # 模拟 Docker 外部事实，所有对象只存于本例临时目录，不运行容器命令。
 probe_contract_docker() {
     local kind='' action=${1:-} arg id name role='' scenario='' run='' format='' network='' network_id='' file object_kind='' filter='' named=0
-    local subnet='' gateway='' bridge='' internal=false ipv6=false image='' ip=''
+    local subnet='' gateway='' bridge='' internal=false ipv6=false image='' ip='' mount=''
     printf '%s\n' "$*" >> "$CASE_DIR/docker.log"
     case "$action" in
         volume|network) kind=$action; shift; action=${1:-} ;;
@@ -55,13 +55,14 @@ probe_contract_docker() {
                     -o) bridge=${1#com.docker.network.bridge.name=}; shift ;;
                     --name) name=$1; named=1; shift ;;
                     --ip) ip=$1; shift ;;
+                    -v) mount=$1; shift ;;
                     product|tools) image=$arg ;;
                 esac
             done
             [[ $kind != container || $named == 1 ]] || name="gm-$run-$role"
             id=$name
             [[ $kind == volume ]] || id=$(printf '%s' "$kind:$name" | sha256sum | cut -d' ' -f1)
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$scenario" "$role" "$network" "$name" "$kind" "$subnet" "$gateway" "$bridge" "$internal" "$ipv6" "$image" "$ip" > "$CASE_DIR/objects/$id"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$scenario" "$role" "$network" "$name" "$kind" "$subnet" "$gateway" "$bridge" "$internal" "$ipv6" "$image" "$ip" "$mount" > "$CASE_DIR/objects/$id"
             printf '%s\n' "$id"
             ;;
         inspect)
@@ -100,7 +101,10 @@ probe_contract_docker() {
                 '{{.CreatedAt}}|'*) printf 'created|local|/volumes/%s|labels\n' "$id" ;;
                 '{{range .Mounts}}{{if eq .Name "gm-mtest-mapping-evidence"}}{{.Name}}|{{.Destination}}|{{.RW}}{{println}}{{end}}{{end}}')
                     [[ $(cut -f3 "$CASE_DIR/objects/$id") == evidence-verify ]] || return 98
-                    printf 'gm-mtest-mapping-evidence|/ev|true\n' ;;
+                    mount=$(cut -f14 "$CASE_DIR/objects/$id")
+                    if [[ $mount == gm-mtest-mapping-evidence:* ]]; then
+                        printf 'gm-mtest-mapping-evidence|%s|true\n' "${mount#*:}"
+                    fi ;;
                 '{{json .Mounts}}') printf '[{"Destination":"/ev","RW":true}]\n' ;;
                 *) printf '{"id":"%s"}\n' "$id" ;;
             esac
@@ -134,13 +138,17 @@ probe_contract_docker() {
 # 加载真实库后，仅注入环境授权和 Docker 外部边界，保留所有被测业务函数。
 probe_contract_source() {
     builtin source "$@"
-    if [[ $1 == */docker-resource-ledger.sh && ( ${CONTRACT_MODE:-} == wrong-gateway || ${CONTRACT_MODE:-} == missing-internal ) ]]; then
+    if [[ $1 == */docker-resource-ledger.sh && ( ${CONTRACT_MODE:-} == wrong-gateway || ${CONTRACT_MODE:-} == missing-internal || ${CONTRACT_MODE:-} == wrong-mount || ${CONTRACT_MODE:-} == missing-mount ) ]]; then
         resource_docker() {
             local -a args=("$@")
             local i
             for ((i=0; i<${#args[@]}; i++)); do
                 if [[ ${CONTRACT_MODE:-} == wrong-gateway && ${args[i]} == --gateway ]]; then args[i+1]=140.82.112.2; fi
                 if [[ ${CONTRACT_MODE:-} == missing-internal && ${args[i]} == --internal ]]; then unset 'args[i]'; fi
+                if [[ ${args[*]} == *'gitdaemon.role=evidence-verify'* && ${args[i]} == -v ]]; then
+                    if [[ ${CONTRACT_MODE:-} == wrong-mount ]]; then args[i+1]=gm-mtest-mapping-evidence:/wrong; fi
+                    if [[ ${CONTRACT_MODE:-} == missing-mount ]]; then unset 'args[i]' 'args[i+1]'; fi
+                fi
             done
             validation_docker "${args[@]}"
         }
@@ -252,7 +260,9 @@ probe_entry_case() {
     case "$mode" in
         ready|wrong-gateway|missing-internal|fixture-fail|wrong-ack|control-fail) grep -q '^READY ' "$CASE_DIR/events" || return 1 ;;
         auth-fail) [[ ! -e $CASE_DIR/docker.log ]] || return 1 ;;
-        prepare-fail) ! grep -q '^READY ' "$CASE_DIR/events" || return 1 ;;
+        prepare-fail|wrong-mount|missing-mount)
+            ! grep -q '^READY ' "$CASE_DIR/events" || return 1
+            ! grep -Fq 'network create ' "$CASE_DIR/docker.log" || return 1 ;;
     esac
     if [[ $mode == ready ]]; then
         grep -Fq 'create --label gitdaemon.run=mtest --label gitdaemon.scenario=mapping-probe --label gitdaemon.role=evidence-image-check' "$CASE_DIR/docker.log" || return 1
@@ -344,7 +354,7 @@ for spec in container:evidence-verify:gm-mtest-evidence-verify network:witness-n
 done
 ( probe_docker_filter_case ) || { printf 'FILTER RED\n'; failed=1; }
 ( probe_evidence_prepare_before_state_load ) || { printf 'EVIDENCE_PREPARE RED\n'; failed=1; }
-for spec in ready:80 wrong-gateway:1 missing-internal:1 fixture-fail:80 wrong-ack:65 control-fail:42 prepare-fail:80 auth-fail:77; do
+for spec in ready:80 wrong-mount:80 missing-mount:80 wrong-gateway:1 missing-internal:1 fixture-fail:80 wrong-ack:65 control-fail:42 prepare-fail:80 auth-fail:77; do
     ( probe_entry_case "${spec%:*}" "${spec#*:}" ) || failed=1
 done
 ( probe_unimplemented_checks ) || failed=1
