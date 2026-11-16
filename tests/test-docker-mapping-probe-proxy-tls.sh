@@ -9,20 +9,36 @@ trap 'rm -rf "$WORK"' EXIT
 # 以无 Docker 替身模拟登记 P、X 和代理接受端口的 CONNECT 计数。
 mapping_fixture_state_load() { return 0; }
 resource_ledger_dir() { printf '%s\n' "$WORK/ledger"; }
-resource_ledger_load() { declare -gA RESOURCE_LEDGER_ACTIVE=(["container|$(printf '%064d' 1)"]='1|mapping-probe|probe|hash|digest|contract'); }
-resource_verify_object() { [[ $* == "container $(printf '%064d' 1) mapping-probe probe digest" ]]; }
+resource_ledger_load() { declare -gA RESOURCE_LEDGER_ACTIVE=(["container|$(printf '%064d' 1)"]='1|mapping-probe|probe|hash|digest|contract' ["container|$(printf '%064d' 3)"]='2|mapping-probe|proxy|hash|proxy-digest|contract'); }
+resource_verify_object() { [[ $* == "container $(printf '%064d' 1) mapping-probe probe digest" || $* == "container $(printf '%064d' 3) mapping-probe proxy proxy-digest" ]]; }
 mapping_network_id_load() { printf '%064d\n' 2; }
-mapping_proxy_count_read_remote() {
-    [[ $1 == 8443 && $MPF_SCENARIO == mapping-probe ]] || return 9
+mapping_probe_proxy_count_read() {
+    [[ $1 == "$(printf '%064d' 3)" && $MPF_SCENARIO == mapping-probe ]] || return 9
     [[ $CASE_MODE != missing-count ]] || return 9
     if [[ $CASE_MODE == invalid-count ]]; then printf 'invalid\n'; else cat "$WORK/count"; fi
 }
+# 从代理日志返回原始记录；日志不带请求标识，并发只能按计数窗口限定。
+mapping_proxy_log_read_remote() { [[ $1 == "$(printf '%064d' 3)" ]] && cat "$WORK/connect.log"; }
 validation_docker() {
     printf '%s\n' "$*" >> "$WORK/calls"
-    if [[ $1 == inspect && $3 == '{{.Id}}' ]]; then printf '%064d\n' 1; return; fi
-    if [[ $1 == image && $2 == inspect ]]; then printf 'sha256:%064d\n' 4; return; fi
+    if [[ $1 == inspect && ${3:-} == '{{.Id}}' ]]; then
+        if [[ $4 == gm-contract-proxy ]]; then printf '%064d\n' 3; else printf '%064d\n' 1; fi
+        return
+    fi
+    if [[ $1 == image && $2 == inspect ]]; then
+        if [[ $5 == tools:stable ]]; then printf 'sha256:%064d\n' 5; else printf 'sha256:%064d\n' 4; fi
+        return
+    fi
+    if [[ $CASE_MODE == wrong-x && $1 == inspect && ${4:-} == gm-contract-proxy ]]; then
+        printf 'gm-contract-m-net|true|sha256:%064d|%064d|172.30.240.99|contract|mapping-probe|proxy\n' 5 2
+        return
+    fi
     if [[ $1 == inspect ]]; then
-        printf 'gm-contract-m-net|true|sha256:%064d|%064d|172.30.240.10\n' 4 2
+        if [[ $4 == gm-contract-proxy ]]; then
+            printf 'gm-contract-m-net|true|sha256:%064d|%064d|172.30.240.12|contract|mapping-probe|proxy\n' 5 2
+        else
+            printf 'gm-contract-m-net|true|sha256:%064d|%064d|172.30.240.10\n' 4 2
+        fi
         return
     fi
     [[ $1 == exec && $2 == gm-contract-probe && $3 == curl ]] || return 98
@@ -40,7 +56,13 @@ validation_docker() {
         if [[ $CASE_MODE == wrong-exit ]]; then return 7; fi
         return 60
     fi
-    ( set +C; printf '1\n' > "$WORK/count" )
+    if [[ $CASE_MODE == plus-two ]]; then
+        ( set +C; printf '2\n' > "$WORK/count" )
+        printf 'authority=github.com:443\tmode=accept\tdial_target=172.30.240.11:443\nauthority=github.com:443\tmode=accept\tdial_target=172.30.240.11:443\n' >> "$WORK/connect.log"
+    else
+        ( set +C; printf '1\n' > "$WORK/count" )
+        printf 'authority=%s\tmode=accept\tdial_target=172.30.240.11:443\n' "$([[ $CASE_MODE == wrong-authority ]] && printf other.example:443 || printf github.com:443)" >> "$WORK/connect.log"
+    fi
     if [[ $CASE_MODE == wrong-health ]]; then printf 'unrelated\n'; else printf 'mapping-upstream-ok\n'; fi
 }
 
@@ -48,11 +70,12 @@ validation_docker() {
 proxy_tls_case() (
     local mode=$1 expected=$2 rc=0
     CASE_MODE=$mode IT_NETWORK_GUARD_READY=1 MAPPING_GENERATION=g1 MAPPING_ACK_GENERATION=g1
-    MP_RUN_ID=contract MP_P=172.30.240.10 MP_X=172.30.240.12 MP_NETWORK_NAME=gm-contract-m-net
-    MPF_RUN_ID=contract MPF_SCENARIO=mapping-probe MPF_PRODUCT_IMAGE=product:stable MPF_TOOLS_IMAGE=tools:stable
+    MP_RUN_ID=contract MP_P=172.30.240.10 MP_U=172.30.240.11 MP_X=172.30.240.12 MP_NETWORK_NAME=gm-contract-m-net
+    MPF_RUN_ID=contract MPF_SCENARIO=mapping-probe MPF_PRODUCT_IMAGE=product:stable MPF_TOOLS_IMAGE=tools:stable MPF_UPSTREAM_IP=172.30.240.11
     MAPPING_PROXY_HOST=gm-proxy MAPPING_PROXY_ACCEPT_PORT=8443 MAPPING_UPSTREAM_HOST=github.com
     MAPPING_CLIENT_PROXY_CA=/ca/proxy-ca.crt MAPPING_CLIENT_UPSTREAM_CA=/ca/upstream-ca.crt
     printf '0\n' > "$WORK/count"
+    : > "$WORK/connect.log"
     : > "$WORK/calls"
     local evidence=$WORK/$mode
     mkdir -p "$evidence"
@@ -64,12 +87,22 @@ proxy_tls_case() (
         [[ $(cat "$evidence/proxy-tls-ca.before") == 1 && $(cat "$evidence/proxy-tls-ca.after") == 1 ]] || return 1
         [[ $(cat "$evidence/proxy-tls-san.before") == 1 && $(cat "$evidence/proxy-tls-san.after") == 1 ]] || return 1
         [[ $(cat "$evidence/proxy-tls-good.stdout") == mapping-upstream-ok && -s $evidence/proxy-tls-ca.stderr && -s $evidence/proxy-tls-san.stderr ]] || return 1
+        [[ $(cat "$evidence/proxy-tls-good.connect.raw.log") == $'authority=github.com:443\tmode=accept\tdial_target=172.30.240.11:443' ]] || return 1
+        [[ $(cat "$evidence/proxy-tls-good.connect.binding.tsv") == $'request\thttps://github.com/health.txt\nauthority\tgithub.com:443\tcount_before\t0\tcount_after\t1\tattribution\twindow-only' ]] || return 1
+        [[ $(wc -l < "$WORK/calls") == 9 ]] || return 1
+    fi
+    if [[ $mode == wrong-x ]]; then
+        [[ ! -e $evidence/proxy-tls-good.before && ! -s $WORK/connect.log ]] || return 1
         [[ $(wc -l < "$WORK/calls") == 6 ]] || return 1
     fi
+    if [[ $mode == plus-two || $mode == wrong-authority ]]; then
+        [[ -s $evidence/proxy-tls-good.connect.raw.log && ! -e $evidence/proxy-tls-good.connect.binding.tsv ]] || return 1
+    fi
+    return 0
 )
 
 failed=0
-for spec in ok:0 accepted-bad-ca:1 accepted-bad-san:1 false-success:1 wrong-exit:1 wrong-health:80 missing-count:80 invalid-count:80; do
+for spec in ok:0 wrong-x:80 plus-two:80 wrong-authority:80 accepted-bad-ca:1 accepted-bad-san:1 false-success:1 wrong-exit:1 wrong-health:80 missing-count:80 invalid-count:80; do
     proxy_tls_case "${spec%:*}" "${spec#*:}" || { printf 'FAIL proxy_tls %s\n' "$spec"; failed=1; }
 done
 exit "$failed"

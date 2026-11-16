@@ -221,10 +221,26 @@ mapping_probe_check_dns() {
     return 0
 }
 
+# 按已核验完整 ID 读取代理接受端口计数，拒绝非整数证据。
+mapping_probe_proxy_count_read() {
+    local file raw
+    file=$(mapping_proxy_count_path "$MPF_SCENARIO" "$MAPPING_PROXY_ACCEPT_PORT") || return 1
+    raw=$(mapping_fixture_docker exec "$1" cat "$file") || return 1
+    [[ $raw =~ ^(0|[1-9][0-9]*)$ ]] || return 1
+    printf '%s\n' "$raw"
+}
+
+# 通过已核身份的代理容器读取同轮原始 CONNECT 日志。
+mapping_proxy_log_read_remote() {
+    local log
+    log=$(mapping_proxy_log_path "$MPF_SCENARIO") || return 1
+    mapping_fixture_docker exec "$1" cat "$log"
+}
+
 # 对登记 P 与 X:8443 逐次取真实 curl 与 CONNECT 计数；坏代理 CA/SAN 必须在 CONNECT 前失败。
 mapping_probe_check_proxy_tls() {
     local generation=${MAPPING_GENERATION:-${MAPPING_ASSERT_GENERATION:-}} evidence=${4:-} peer ledger entry seq scenario role hash digest run id network_id image_id attachment
-    local label host ca before after rc stdout stderr exit_file
+    local label host ca before after rc stdout stderr exit_file proxy proxy_id proxy_entry proxy_image_id proxy_facts connect_before connect_after connect_raw
     [[ ${IT_NETWORK_GUARD_READY:-} == 1 && -n $generation && ${MAPPING_ACK_GENERATION:-} == "$generation" ]] || return "$MAPPING_PROBE_FAILURE"
     [[ -n ${MP_RUN_ID:-} && -n ${MP_P:-} && -n ${MP_X:-} && -n ${MP_NETWORK_NAME:-} && -d $evidence && ! -L $evidence ]] || return "$MAPPING_PROBE_FAILURE"
     declare -F validation_docker >/dev/null || return "$MAPPING_PROBE_FAILURE"
@@ -247,6 +263,20 @@ mapping_probe_check_proxy_tls() {
     [[ $image_id =~ ^sha256:[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
     attachment=$(mapping_fixture_docker inspect -f '{{.HostConfig.NetworkMode}}|{{.State.Running}}|{{.Image}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").NetworkID}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").IPAddress}}' "$peer") || return "$MAPPING_PROBE_FAILURE"
     [[ $attachment == "$MP_NETWORK_NAME|true|$image_id|$network_id|$MP_P" ]] || return "$MAPPING_PROBE_FAILURE"
+    # 在读取 X 上计数或 CONNECT 日志之前，按同轮账本、镜像与冻结网络核验代理身份。
+    [[ ${MPF_UPSTREAM_IP:-} == "${MP_U:-}" && -n ${MP_U:-} ]] || return "$MAPPING_PROBE_FAILURE"
+    proxy=$(mapping_proxy_container) || return "$MAPPING_PROBE_FAILURE"
+    proxy_id=$(mapping_fixture_docker inspect -f '{{.Id}}' "$proxy") || return "$MAPPING_PROBE_FAILURE"
+    [[ $proxy_id =~ ^[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
+    proxy_entry=${RESOURCE_LEDGER_ACTIVE["container|$proxy_id"]:-}
+    [[ -n $proxy_entry ]] || return "$MAPPING_PROBE_FAILURE"
+    IFS='|' read -r seq scenario role hash digest run <<< "$proxy_entry"
+    [[ $scenario == mapping-probe && $role == proxy && $run == "$MP_RUN_ID" && -n $digest ]] || return "$MAPPING_PROBE_FAILURE"
+    RESOURCE_LEDGER_DIR=$ledger RESOURCE_RUN=$MP_RUN_ID resource_verify_object container "$proxy_id" mapping-probe proxy "$digest" || return "$MAPPING_PROBE_FAILURE"
+    proxy_image_id=$(mapping_fixture_docker image inspect -f '{{.Id}}' "$3") || return "$MAPPING_PROBE_FAILURE"
+    [[ $proxy_image_id =~ ^sha256:[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
+    proxy_facts=$(mapping_fixture_docker inspect -f '{{.HostConfig.NetworkMode}}|{{.State.Running}}|{{.Image}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").NetworkID}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").IPAddress}}|{{index .Config.Labels "gitdaemon.run"}}|{{index .Config.Labels "gitdaemon.scenario"}}|{{index .Config.Labels "gitdaemon.role"}}' "$proxy") || return "$MAPPING_PROBE_FAILURE"
+    [[ $proxy_facts == "$MP_NETWORK_NAME|true|$proxy_image_id|$network_id|$MP_X|$MP_RUN_ID|mapping-probe|proxy" ]] || return "$MAPPING_PROBE_FAILURE"
     for label in good ca san; do
         host=$MAPPING_PROXY_HOST ca=$MAPPING_CLIENT_PROXY_CA
         [[ $label != ca ]] || ca=$MAPPING_CLIENT_UPSTREAM_CA
@@ -254,8 +284,9 @@ mapping_probe_check_proxy_tls() {
         stdout=$evidence/proxy-tls-$label.stdout
         stderr=$evidence/proxy-tls-$label.stderr
         exit_file=$evidence/proxy-tls-$label.exit
-        [[ ! -e $stdout && ! -L $stdout && ! -e $stderr && ! -L $stderr && ! -e $exit_file && ! -L $exit_file && ! -e $evidence/proxy-tls-$label.before && ! -L $evidence/proxy-tls-$label.before && ! -e $evidence/proxy-tls-$label.after && ! -L $evidence/proxy-tls-$label.after ]] || return "$MAPPING_PROBE_FAILURE"
-        before=$(mapping_proxy_count_read_remote "$MAPPING_PROXY_ACCEPT_PORT") || return "$MAPPING_PROBE_FAILURE"
+        [[ ! -e $stdout && ! -L $stdout && ! -e $stderr && ! -L $stderr && ! -e $exit_file && ! -L $exit_file && ! -e $evidence/proxy-tls-$label.before && ! -L $evidence/proxy-tls-$label.before && ! -e $evidence/proxy-tls-$label.after && ! -L $evidence/proxy-tls-$label.after && ! -e $evidence/proxy-tls-$label.connect.raw.log && ! -L $evidence/proxy-tls-$label.connect.raw.log && ! -e $evidence/proxy-tls-$label.connect.binding.tsv && ! -L $evidence/proxy-tls-$label.connect.binding.tsv ]] || return "$MAPPING_PROBE_FAILURE"
+        connect_before=$(mapping_proxy_log_read_remote "$proxy_id") || return "$MAPPING_PROBE_FAILURE"
+        before=$(mapping_probe_proxy_count_read "$proxy_id") || return "$MAPPING_PROBE_FAILURE"
         [[ $before =~ ^(0|[1-9][0-9]*)$ ]] || return "$MAPPING_PROBE_FAILURE"
         ( set -C; printf '%s\n' "$before" > "$evidence/proxy-tls-$label.before" ) || return "$MAPPING_PROBE_FAILURE"
         rc=0
@@ -266,13 +297,24 @@ mapping_probe_check_proxy_tls() {
             --cacert "$MAPPING_CLIENT_UPSTREAM_CA" \
             "https://$MAPPING_UPSTREAM_HOST/health.txt" > "$stdout" 2> "$stderr" ) || rc=$?
         ( set -C; printf '%s\n' "$rc" > "$exit_file" ) || return "$MAPPING_PROBE_FAILURE"
-        after=$(mapping_proxy_count_read_remote "$MAPPING_PROXY_ACCEPT_PORT") || return "$MAPPING_PROBE_FAILURE"
+        after=$(mapping_probe_proxy_count_read "$proxy_id") || return "$MAPPING_PROBE_FAILURE"
         [[ $after =~ ^(0|[1-9][0-9]*)$ ]] || return "$MAPPING_PROBE_FAILURE"
         ( set -C; printf '%s\n' "$after" > "$evidence/proxy-tls-$label.after" ) || return "$MAPPING_PROBE_FAILURE"
-        if [[ $label == good ]]; then
-            (( rc == 0 && after > before )) && [[ $(cat "$stdout") == "$MAPPING_UPSTREAM_HEALTH" ]] || return "$MAPPING_PROBE_FAILURE"
+        connect_after=$(mapping_proxy_log_read_remote "$proxy_id") || return "$MAPPING_PROBE_FAILURE"
+        if [[ -n $connect_before ]]; then
+            [[ $connect_after == "$connect_before" || $connect_after == "$connect_before"$'\n'* ]] || return "$MAPPING_PROBE_FAILURE"
+            connect_raw=${connect_after#"$connect_before"}
+            connect_raw=${connect_raw#$'\n'}
         else
-            (( rc == 60 && after == before )) && grep -Eiq 'SSL certificate problem|certificate verify failed' "$stderr" || return "$MAPPING_PROBE_REJECT"
+            connect_raw=$connect_after
+        fi
+        ( set -C; printf '%s\n' "$connect_raw" > "$evidence/proxy-tls-$label.connect.raw.log" ) || return "$MAPPING_PROBE_FAILURE"
+        if [[ $label == good ]]; then
+            (( rc == 0 && after == before + 1 )) && [[ $(cat "$stdout") == "$MAPPING_UPSTREAM_HEALTH" ]] || return "$MAPPING_PROBE_FAILURE"
+            [[ $connect_raw == "$(printf 'authority=%s\tmode=accept\tdial_target=%s:%s' "$MAPPING_PROXY_AUTHORITY" "$MPF_UPSTREAM_IP" "$MAPPING_UPSTREAM_PORT")" ]] || return "$MAPPING_PROBE_FAILURE"
+            ( set -C; printf 'request\thttps://%s/health.txt\nauthority\t%s\tcount_before\t%s\tcount_after\t%s\tattribution\twindow-only\n' "$MAPPING_UPSTREAM_HOST" "$MAPPING_PROXY_AUTHORITY" "$before" "$after" > "$evidence/proxy-tls-$label.connect.binding.tsv" ) || return "$MAPPING_PROBE_FAILURE"
+        else
+            (( rc == 60 && after == before )) && [[ -z $connect_raw ]] && grep -Eiq 'SSL certificate problem|certificate verify failed' "$stderr" || return "$MAPPING_PROBE_REJECT"
         fi
     done
     return 0
