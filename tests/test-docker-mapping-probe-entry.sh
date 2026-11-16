@@ -147,7 +147,7 @@ probe_contract_source() {
                 if [[ ${CONTRACT_MODE:-} == missing-internal && ${args[i]} == --internal ]]; then unset 'args[i]'; fi
                 if [[ ${args[*]} == *'gitdaemon.role=evidence-verify'* && ${args[i]} == -v ]]; then
                     if [[ ${CONTRACT_MODE:-} == wrong-mount ]]; then args[i+1]=gm-mtest-mapping-evidence:/wrong; fi
-                    if [[ ${CONTRACT_MODE:-} == missing-mount ]]; then unset 'args[i]' 'args[i+1]'; fi
+                    if [[ ${CONTRACT_MODE:-} == missing-mount ]]; then args=("${args[@]:0:i}" "${args[@]:i+2}"); break; fi
                 fi
             done
             validation_docker "${args[@]}"
@@ -262,7 +262,11 @@ probe_entry_case() {
         auth-fail) [[ ! -e $CASE_DIR/docker.log ]] || return 1 ;;
         prepare-fail|wrong-mount|missing-mount)
             ! grep -q '^READY ' "$CASE_DIR/events" || return 1
-            ! grep -Fq 'network create ' "$CASE_DIR/docker.log" || return 1 ;;
+            ! grep -Fq 'network create ' "$CASE_DIR/docker.log" || return 1
+            if [[ $mode == wrong-mount || $mode == missing-mount ]]; then
+                grep -Fq 'create --label gitdaemon.run=mtest --label gitdaemon.scenario=mapping-probe --label gitdaemon.role=evidence-verify' "$CASE_DIR/docker.log" || return 1
+                grep -Fq "inspect -f {{range .Mounts}}{{if eq .Name \"gm-mtest-mapping-evidence\"}}{{.Name}}|{{.Destination}}|{{.RW}}{{println}}{{end}}{{end}} $(printf '%s' 'container:gm-mtest-evidence-verify' | sha256sum | cut -d' ' -f1)" "$CASE_DIR/docker.log" || return 1
+            fi ;;
     esac
     if [[ $mode == ready ]]; then
         grep -Fq 'create --label gitdaemon.run=mtest --label gitdaemon.scenario=mapping-probe --label gitdaemon.role=evidence-image-check' "$CASE_DIR/docker.log" || return 1
