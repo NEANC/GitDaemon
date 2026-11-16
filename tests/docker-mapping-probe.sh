@@ -168,7 +168,7 @@ mapping_probe_check_volume_owner() {
 }
 # 仅对本轮冻结 P 容器查询 D；原始 stdout/stderr、退出码分别保存后才判定。
 mapping_probe_check_dns() {
-    local generation=${MAPPING_GENERATION:-${MAPPING_ASSERT_GENERATION:-}} evidence=${4:-} peer attachment network_id spec name type raw err exit_file rc=0 id ledger entry seq scenario role hash digest run
+    local generation=${MAPPING_GENERATION:-${MAPPING_ASSERT_GENERATION:-}} evidence=${4:-} peer attachment network_id product_image_id spec name type raw err exit_file rc=0 id ledger entry seq scenario role hash digest run
     [[ ${IT_NETWORK_GUARD_READY:-} == 1 ]] || return "$MAPPING_PROBE_FAILURE"
     [[ -n $generation && ${MAPPING_ACK_GENERATION:-} == "$generation" && -n ${MP_RUN_ID:-} && -n ${MP_P:-} && -n ${MP_D:-} && -n ${MP_X:-} && -n ${MP_NETWORK_NAME:-} ]] || return "$MAPPING_PROBE_FAILURE"
     [[ -d $evidence && ! -L $evidence ]] || return "$MAPPING_PROBE_FAILURE"
@@ -188,8 +188,10 @@ mapping_probe_check_dns() {
     RESOURCE_LEDGER_DIR=$ledger RESOURCE_RUN=$MP_RUN_ID resource_verify_object container "$id" mapping-probe probe "$digest" || return "$MAPPING_PROBE_FAILURE"
     network_id=$(mapping_network_id_load) || return "$MAPPING_PROBE_FAILURE"
     [[ $network_id =~ ^[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
+    product_image_id=$(mapping_fixture_docker image inspect -f '{{.Id}}' "$2") || return "$MAPPING_PROBE_FAILURE"
+    [[ $product_image_id =~ ^sha256:[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
     attachment=$(mapping_fixture_docker inspect -f '{{.HostConfig.NetworkMode}}|{{.State.Running}}|{{.Image}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").NetworkID}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").IPAddress}}' "$peer") || return "$MAPPING_PROBE_FAILURE"
-    [[ $attachment == "$MP_NETWORK_NAME|true|$3|$network_id|$MP_P" ]] || return "$MAPPING_PROBE_FAILURE"
+    [[ $attachment == "$MP_NETWORK_NAME|true|$product_image_id|$network_id|$MP_P" ]] || return "$MAPPING_PROBE_FAILURE"
     for spec in "$MAPPING_UPSTREAM_HOST A" "$MAPPING_UPSTREAM_HOST AAAA" "$MAPPING_PROXY_HOST A"; do
         read -r name type <<< "$spec"
         raw=$evidence/dns-$name-$type.stdout
