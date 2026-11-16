@@ -4,16 +4,25 @@ HERE=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
+# 固定预置镜像身份，创建时冻结实际 ref 与 ID，不在 inspect 时由期望 ref 推导。
+probe_contract_image_id() {
+    case "$1" in
+        product) printf 'sha256:%064d\n' 1 ;;
+        tools) printf 'sha256:%064d\n' 2 ;;
+        *) return 98 ;;
+    esac
+}
+
 # 模拟 Docker 外部事实，所有对象只存于本例临时目录，不运行容器命令。
 probe_contract_docker() {
     local kind='' action=${1:-} arg id name role='' scenario='' run='' format='' network='' network_id='' file object_kind='' filter='' named=0
-    local subnet='' gateway='' bridge='' internal=false ipv6=false image='' ip='' mount=''
+    local subnet='' gateway='' bridge='' internal=false ipv6=false image='' image_id='' ip='' mount=''
     printf '%s\n' "$*" >> "$CASE_DIR/docker.log"
     case "$action" in
         volume|network) kind=$action; shift; action=${1:-} ;;
         image)
             [[ ${2:-} == inspect && ${3:-} == -f && ${4:-} == '{{.Id}}' && $# == 5 ]] || return 98
-            printf 'sha256:%s\n' "$(printf '%s' "$5" | sha256sum | cut -d' ' -f1)"
+            probe_contract_image_id "$5"
             return 0 ;;
     esac
     shift || return 98
@@ -60,9 +69,12 @@ probe_contract_docker() {
                 esac
             done
             [[ $kind != container || $named == 1 ]] || name="gm-$run-$role"
+            if [[ $kind == container ]]; then
+                image_id=$(probe_contract_image_id "$image") || return 98
+            fi
             id=$name
             [[ $kind == volume ]] || id=$(printf '%s' "$kind:$name" | sha256sum | cut -d' ' -f1)
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$scenario" "$role" "$network" "$name" "$kind" "$subnet" "$gateway" "$bridge" "$internal" "$ipv6" "$image" "$ip" "$mount" > "$CASE_DIR/objects/$id"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$scenario" "$role" "$network" "$name" "$kind" "$subnet" "$gateway" "$bridge" "$internal" "$ipv6" "$image" "$ip" "$mount" "$image_id" > "$CASE_DIR/objects/$id"
             printf '%s\n' "$id"
             ;;
         inspect)
@@ -93,10 +105,10 @@ probe_contract_docker() {
                 '{{.HostConfig.NetworkMode}}|{{.State.Running}}|{{.Image}}|{{(index .NetworkSettings.Networks "gm-mtest-m-net").NetworkID}}|{{(index .NetworkSettings.Networks "gm-mtest-m-net").IPAddress}}')
                     [[ $(cut -f6 "$CASE_DIR/objects/$id") == container ]] || return 98
                     network=$(cut -f4 "$CASE_DIR/objects/$id")
-                    image=$(cut -f12 "$CASE_DIR/objects/$id")
+                    image=$(cut -f15 "$CASE_DIR/objects/$id")
                     ip=$(cut -f13 "$CASE_DIR/objects/$id")
                     network_id=$(printf '%s' 'network:gm-mtest-m-net' | sha256sum | cut -d' ' -f1)
-                    printf '%s|true|sha256:%s|%s|%s\n' "$network" "$(printf '%s' "$image" | sha256sum | cut -d' ' -f1)" "$network_id" "$ip" ;;
+                    printf '%s|true|%s|%s|%s\n' "$network" "$image" "$network_id" "$ip" ;;
                 '{{range $name,$net := .NetworkSettings.Networks}}{{$name}} {{$net.IPAddress}}{{end}}') printf 'gm-mtest-m-net 140.82.112.10\n' ;;
                 '{{.CreatedAt}}|'*) printf 'created|local|/volumes/%s|labels\n' "$id" ;;
                 '{{range .Mounts}}{{if eq .Name "gm-mtest-mapping-evidence"}}{{.Name}}|{{.Destination}}|{{.RW}}{{println}}{{end}}{{end}}')
@@ -125,6 +137,15 @@ probe_contract_docker() {
             esac
             ;;
         exec)
+            if [[ ${CONTRACT_MODE:-} == wrong-product-image && ${2:-} == sh && ${5:-} == sh ]]; then
+                case "${6:-}:${7:-}" in
+                    tcp:443) printf '10001 tcp 443 inode=1 pid=1 uid=10001,10001,10001,10001 fd=1 address=00000000:01BB state=0A\n' ;;
+                    udp:53) printf '10001 udp 53 inode=1 pid=1 uid=10001,10001,10001,10001 fd=1 address=00000000:0035 state=07\n' ;;
+                    tcp:53) printf '10001 tcp 53 inode=1 pid=1 uid=10001,10001,10001,10001 fd=1 address=00000000:0035 state=0A\n' ;;
+                    *) return 98 ;;
+                esac
+                return 0
+            fi
             [[ ${1:-} == gm-mtest-probe && ${2:-} == curl ]] || return 98
             [[ " $* " == *' --noproxy * '* && " $* " == *' --resolve github.com:443:140.82.112.11 '* ]] || return 98
             printf 'mapping-upstream-ok\n'
@@ -159,7 +180,16 @@ probe_contract_source() {
             VE_DOCKER_ENDPOINT=unix:///contract-only/docker.sock
             return 0
         }
-        validation_docker() { probe_contract_docker "$@"; }
+        validation_docker() {
+            local -a args=("$@")
+            local i
+            if [[ ${CONTRACT_MODE:-} == wrong-product-image && ${args[0]} == create && ${args[*]} == *'gitdaemon.role=probe'* ]]; then
+                for ((i=0; i<${#args[@]}; i++)); do
+                    if [[ ${args[i]} == product ]]; then args[i]=tools; fi
+                done
+            fi
+            probe_contract_docker "${args[@]}"
+        }
         cat() {
             if [[ ${CONTRACT_MODE:-} == control-fail && ${1:-} == */ack-1 ]]; then return 42; fi
             command cat "$@"
@@ -258,7 +288,7 @@ probe_entry_case() {
     [[ ! -e $CASE_DIR/probe-summary.tsv && ! -e $CASE_DIR/probe-summary.tsv.tmp && ! -e $CASE_DIR/mapping-full-summary.tsv ]] || return 1
     ! grep -Eq 'NETWORK_START|UNEXPECTED' "$CASE_DIR/events" || return 1
     case "$mode" in
-        ready|wrong-gateway|missing-internal|fixture-fail|wrong-ack|control-fail) grep -q '^READY ' "$CASE_DIR/events" || return 1 ;;
+        ready|wrong-gateway|missing-internal|fixture-fail|wrong-ack|control-fail|wrong-product-image) grep -q '^READY ' "$CASE_DIR/events" || return 1 ;;
         auth-fail) [[ ! -e $CASE_DIR/docker.log ]] || return 1 ;;
         prepare-fail|wrong-mount|missing-mount)
             ! grep -q '^READY ' "$CASE_DIR/events" || return 1
@@ -286,6 +316,16 @@ probe_entry_case() {
         [[ $(cat "$CASE_DIR/lifecycle") == $'prepare\nready\nactivate' ]] || return 1
         [[ ! -e $CASE_DIR/internal-peer.raw.log && ! -e $CASE_DIR/internal-peer.raw.exit ]] || return 1
         ! grep -Fq 'exec gm-mtest-probe' "$CASE_DIR/docker.log" || return 1
+    elif [[ $mode == wrong-product-image ]]; then
+        grep -Fq 'gitdaemon.role=probe' "$CASE_DIR/docker.log" || return 1
+        grep -Fq -- '--entrypoint /bin/sh tools -c sleep 900' "$CASE_DIR/docker.log" || return 1
+        local probe_id
+        probe_id=$(printf '%s' 'container:gm-mtest-probe' | sha256sum | cut -d' ' -f1)
+        [[ $(cut -f3,5,6,12,15 "$CASE_DIR/objects/$probe_id") == $'probe\tgm-mtest-probe\tcontainer\ttools\tsha256:'$(printf '%064d' 2) ]] || return 1
+        grep -Fq 'image inspect -f {{.Id}} product' "$CASE_DIR/docker.log" || return 1
+        grep -Fq 'inspect -f {{.HostConfig.NetworkMode}}|{{.State.Running}}|{{.Image}}|{{(index .NetworkSettings.Networks "gm-mtest-m-net").NetworkID}}|{{(index .NetworkSettings.Networks "gm-mtest-m-net").IPAddress}} gm-mtest-probe' "$CASE_DIR/docker.log" || return 1
+        [[ $(cat "$CASE_DIR/lifecycle") == $'prepare\nready\nactivate\nprobe' ]] || return 1
+        ! grep -Fq 'exec gm-mtest-probe dig ' "$CASE_DIR/docker.log" || return 1
     elif [[ $mode == wrong-ack || $mode == control-fail ]]; then
         [[ $(cat "$CASE_DIR/lifecycle") == $'prepare\nready' ]] || return 1
     fi
@@ -340,7 +380,7 @@ probe_evidence_prepare_before_state_load() (
 )
 
 {
-    declare -f probe_contract_docker probe_contract_source
+    declare -f probe_contract_image_id probe_contract_docker probe_contract_source
     printf 'source() { probe_contract_source "$@"; }\n'
     cat <<'BOUNDARY'
 trap 'case "$BASH_COMMAND" in
@@ -358,7 +398,7 @@ for spec in container:evidence-verify:gm-mtest-evidence-verify network:witness-n
 done
 ( probe_docker_filter_case ) || { printf 'FILTER RED\n'; failed=1; }
 ( probe_evidence_prepare_before_state_load ) || { printf 'EVIDENCE_PREPARE RED\n'; failed=1; }
-for spec in ready:80 wrong-mount:80 missing-mount:80 wrong-gateway:1 missing-internal:1 fixture-fail:80 wrong-ack:65 control-fail:42 prepare-fail:80 auth-fail:77; do
+for spec in ready:80 wrong-product-image:80 wrong-mount:80 missing-mount:80 wrong-gateway:1 missing-internal:1 fixture-fail:80 wrong-ack:65 control-fail:42 prepare-fail:80 auth-fail:77; do
     ( probe_entry_case "${spec%:*}" "${spec#*:}" ) || failed=1
 done
 ( probe_unimplemented_checks ) || failed=1
