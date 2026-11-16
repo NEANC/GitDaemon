@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+HERE=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "$HERE/docker-mapping-fixture.sh"
+source "$HERE/docker-mapping-probe.sh"
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# 固定已登记夹具状态，不执行实际 Docker。
+mapping_fixture_state_load() { return 0; }
+resource_ledger_dir() { printf '%s\n' "$WORK/ledger"; }
+resource_ledger_load() {
+    declare -gA RESOURCE_LEDGER_ACTIVE=(["container|$(printf '%064d' 1)"]='1|mapping-probe|probe|hash|digest|contract')
+    if [[ $CASE_MODE == wrong-ledger ]]; then RESOURCE_LEDGER_ACTIVE["container|$(printf '%064d' 1)"]='1|mapping-probe|other|hash|digest|contract'; fi
+}
+resource_verify_object() { [[ $* == "container $(printf '%064d' 1) mapping-probe probe digest" ]]; }
+
+# 仅替换受验证的 Docker 边界；逐条检验真实探针产出的原始取证。
+validation_docker() {
+    printf '%s\n' "$*" >> "$WORK/calls"
+    if [[ $1 == inspect ]]; then
+        if [[ ${2:-} == -f && ${3:-} == '{{.Id}}' ]]; then printf '%064d\n' 1; return 0; fi
+        if [[ ${CASE_MODE:-} == wrong-attachment ]]; then printf '%s %s\n' "$MP_NETWORK_NAME" 172.30.240.99; return 0; fi
+        printf '%s %s\n' "$MP_NETWORK_NAME" "$MP_P"
+        return 0
+    fi
+    [[ $1 == exec && $2 == gm-contract-probe && $3 == dig && $4 == +time=1 && $5 == +tries=1 && $6 == "@$MP_D" ]] || return 98
+    local name=$7 type=$8 status=NXDOMAIN answer=0 value=''
+    if [[ $name == gm-proxy ]]; then status=NOERROR; answer=1; value=$MP_X; fi
+    case "${CASE_MODE:-ok}" in
+        missing-server) printf ';; no server\n' ; return 0 ;;
+        wrong-server) resolver=1.1.1.1 ;;
+        wrong-question) name=other.example; resolver=$MP_D ;;
+        wrong-attachment) resolver=$MP_D ;;
+        duplicate-answer) resolver=$MP_D ;;
+        *) resolver=$MP_D ;;
+    esac
+    [[ ${CASE_MODE:-} != failure ]] || { printf 'connection timed out\n' >&2; return 9; }
+    if [[ ${CASE_MODE:-} == wrong-answer && $name == gm-proxy ]]; then value=172.30.240.99; fi
+    if [[ ${CASE_MODE:-} == nxdomain-with-answer && $name == github.com ]]; then answer=1; value=$MP_X; fi
+    if [[ ${CASE_MODE:-} == duplicate-answer && $name == gm-proxy ]]; then answer=2; fi
+    printf ';; ->>HEADER<<- opcode: QUERY, status: %s, id: 1\n;; flags: qr aa; QUERY: 1, ANSWER: %s, AUTHORITY: 0, ADDITIONAL: 0\n;; QUESTION SECTION:\n;%s.\tIN\t%s\n' "$status" "$answer" "$name" "$type"
+    if (( answer )); then printf ';; ANSWER SECTION:\n%s.\t30\tIN\tA\t%s\n' "$name" "$value"; fi
+    if [[ ${CASE_MODE:-} == duplicate-answer && $name == gm-proxy ]]; then printf '%s.\t30\tIN\tA\t%s\n' "$name" "$value"; fi
+    printf ';; SERVER: %s#53(%s)\n' "$resolver" "$resolver"
+}
+
+# 冻结代次及 P 地址建立后执行三次查询，不继承已有证据。
+dns_case() (
+    local mode=$1 expected=$2 rc=0 file
+    CASE_MODE=$mode IT_NETWORK_GUARD_READY=1
+    MAPPING_GENERATION=g-current MAPPING_ACK_GENERATION=g-current
+    [[ $mode != no-ack ]] || MAPPING_ACK_GENERATION=stale
+    [[ $mode != no-ready ]] || IT_NETWORK_GUARD_READY=0
+    MP_RUN_ID=contract MP_P=172.30.240.10 MP_D=172.30.240.13 MP_X=172.30.240.12 MP_NETWORK_NAME=gm-contract-m-net
+    MAPPING_UPSTREAM_HOST=github.com MAPPING_PROXY_HOST=gm-proxy
+    MPF_RUN_ID=contract MPF_SCENARIO=mapping-probe MPF_PRODUCT_IMAGE=product MPF_TOOLS_IMAGE=tools
+    : > "$WORK/calls"
+    for file in "$WORK"/dns-*; do [[ ! -e $file && ! -L $file ]] || rm -f "$file"; done
+    if [[ $mode == existing ]]; then printf 'untouched\n' > "$WORK/dns-github.com-A.stdout"; fi
+    mapping_probe_check_dns profile product tools "$WORK" || rc=$?
+    [[ $rc == "$expected" ]] || { printf 'mode=%s expected=%s actual=%s\n' "$mode" "$expected" "$rc"; return 1; }
+    if [[ $mode == no-ack || $mode == no-ready ]]; then [[ ! -s $WORK/calls && ! -e $WORK/dns-github.com-A.stdout ]]; return; fi
+    if [[ $mode == wrong-ledger ]]; then [[ $(wc -l < "$WORK/calls") == 1 && ! -e $WORK/dns-github.com-A.stdout ]]; return; fi
+    if [[ $mode == wrong-attachment ]]; then [[ $(wc -l < "$WORK/calls") == 2 && ! -e $WORK/dns-github.com-A.stdout ]]; return; fi
+    if [[ $mode == existing ]]; then [[ $(cat "$WORK/dns-github.com-A.stdout") == untouched && $(wc -l < "$WORK/calls") == 2 ]]; return; fi
+    [[ $(wc -l < "$WORK/calls") -ge 3 ]] || return 1
+    if [[ $mode == ok ]]; then
+        [[ $(wc -l < "$WORK/calls") == 5 ]] || return 1
+        for file in github.com-A github.com-AAAA gm-proxy-A; do
+            [[ -s $WORK/dns-$file.stdout && -f $WORK/dns-$file.stderr && $(cat "$WORK/dns-$file.exit") == 0 ]] || return 1
+            [[ $(tail -n 1 "$WORK/calls") == *' gm-proxy A' ]] || return 1
+        done
+        [[ ! -e $WORK/probe-summary.tsv && ! -e $WORK/mapping-full-summary.tsv ]]
+    fi
+)
+
+failed=0
+for spec in ok:0 wrong-ledger:80 wrong-attachment:80 existing:80 wrong-server:1 wrong-answer:1 wrong-question:80 duplicate-answer:1 missing-server:80 failure:80 nxdomain-with-answer:1; do
+    dns_case "${spec%:*}" "${spec#*:}" || { printf 'FAIL dns %s\n' "$spec"; failed=1; }
+done
+( dns_case no-ack 80 ) || { printf 'FAIL dns stale ACK\n'; failed=1; }
+( dns_case no-ready 80 ) || { printf 'FAIL dns missing READY\n'; failed=1; }
+exit "$failed"
