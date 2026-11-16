@@ -168,7 +168,7 @@ mapping_probe_check_volume_owner() {
 }
 # 仅对本轮冻结 P 容器查询 D；原始 stdout/stderr、退出码分别保存后才判定。
 mapping_probe_check_dns() {
-    local generation=${MAPPING_GENERATION:-${MAPPING_ASSERT_GENERATION:-}} evidence=${4:-} peer attachment spec name type raw err exit_file rc=0 id ledger entry seq scenario role hash digest run
+    local generation=${MAPPING_GENERATION:-${MAPPING_ASSERT_GENERATION:-}} evidence=${4:-} peer attachment network_id spec name type raw err exit_file rc=0 id ledger entry seq scenario role hash digest run
     [[ ${IT_NETWORK_GUARD_READY:-} == 1 ]] || return "$MAPPING_PROBE_FAILURE"
     [[ -n $generation && ${MAPPING_ACK_GENERATION:-} == "$generation" && -n ${MP_RUN_ID:-} && -n ${MP_P:-} && -n ${MP_D:-} && -n ${MP_X:-} && -n ${MP_NETWORK_NAME:-} ]] || return "$MAPPING_PROBE_FAILURE"
     [[ -d $evidence && ! -L $evidence ]] || return "$MAPPING_PROBE_FAILURE"
@@ -186,8 +186,10 @@ mapping_probe_check_dns() {
     IFS='|' read -r seq scenario role hash digest run <<< "$entry"
     [[ $scenario == mapping-probe && $role == probe && $run == "$MP_RUN_ID" && -n $digest ]] || return "$MAPPING_PROBE_FAILURE"
     RESOURCE_LEDGER_DIR=$ledger RESOURCE_RUN=$MP_RUN_ID resource_verify_object container "$id" mapping-probe probe "$digest" || return "$MAPPING_PROBE_FAILURE"
-    attachment=$(mapping_fixture_docker inspect -f '{{range $name,$net := .NetworkSettings.Networks}}{{$name}} {{$net.IPAddress}}{{end}}' "$peer") || return "$MAPPING_PROBE_FAILURE"
-    [[ $attachment == "$MP_NETWORK_NAME $MP_P" ]] || return "$MAPPING_PROBE_FAILURE"
+    network_id=$(mapping_network_id_load) || return "$MAPPING_PROBE_FAILURE"
+    [[ $network_id =~ ^[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
+    attachment=$(mapping_fixture_docker inspect -f '{{.HostConfig.NetworkMode}}|{{.State.Running}}|{{.Image}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").NetworkID}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").IPAddress}}' "$peer") || return "$MAPPING_PROBE_FAILURE"
+    [[ $attachment == "$MP_NETWORK_NAME|true|$3|$network_id|$MP_P" ]] || return "$MAPPING_PROBE_FAILURE"
     for spec in "$MAPPING_UPSTREAM_HOST A" "$MAPPING_UPSTREAM_HOST AAAA" "$MAPPING_PROXY_HOST A"; do
         read -r name type <<< "$spec"
         raw=$evidence/dns-$name-$type.stdout
@@ -201,16 +203,16 @@ mapping_probe_check_dns() {
         [[ -s $raw && ! -s $err ]] || return "$MAPPING_PROBE_FAILURE"
         # 不复用场景判定器按调用参数重写身份的弱解析：逐项核对响应中 QUESTION 与 SERVER。
         awk -v resolver="$MP_D" -v name="$name" -v type="$type" -v expected="$MP_X" '
-            /^;; ->>HEADER<<-/ { if (++headers != 1 || $0 !~ /opcode: QUERY, status: (NXDOMAIN|NOERROR),/) bad=1; status=$0; sub(/^.*status: /,"",status); sub(/,.*/,"",status) }
-            /^;; flags:/ { if (++flags != 1 || !match($0,/QUERY: 1, ANSWER: [0-9]+,/)) bad=1; count=substr($0,RSTART,RLENGTH); sub(/^.*ANSWER: /,"",count); sub(/,.*/,"",count) }
+            /^;; ->>HEADER<<-/ { if (++headers != 1 || $0 !~ /opcode: QUERY, status: [A-Z]+,/) bad=1; status=$0; sub(/^.*status: /,"",status); sub(/,.*/,"",status) }
+            /^;; flags:/ { if (++flags != 1 || !match($0,/QUERY: 1, ANSWER: [0-9]+,/)) bad=1; authoritative=($0 ~ /^;; flags: ([^; ]+ )*aa([ ;]|$)/); count=substr($0,RSTART,RLENGTH); sub(/^.*ANSWER: /,"",count); sub(/,.*/,"",count) }
             /^;[^;]/ { if (++questions != 1 || $1 != ";" name "." || $2 != "IN" || $3 != type || NF != 3) bad=1 }
-            /^;; SERVER:/ { if (++servers != 1 || $3 != resolver "#53(" resolver ")" || NF != 3) mismatch=1 }
+            /^;; SERVER:/ { if (++servers != 1 || NF != 3 && !(NF == 4 && ($4 == "(UDP)" || $4 == "(TCP)"))) bad=1; if ($3 != resolver "#53(" resolver ")") mismatch=1 }
             /^[^;]/ && NF { if (NF != 5 || $1 != name "." || $3 != "IN" || $4 != type) bad=1; else { answers++; if ($5 != expected) mismatch=1 } }
             END {
                 if (bad || headers != 1 || flags != 1 || questions != 1 || servers != 1 || count == "") exit 80
                 if (mismatch) exit 1
                 if (name == "gm-proxy") { if (status != "NOERROR" || count != 1 || answers != 1) exit 1 }
-                else if (status != "NXDOMAIN" || count != 0 || answers != 0) exit 1
+                else if (status != "NXDOMAIN" || !authoritative || count != 0 || answers != 0) exit 1
             }
         ' "$raw" || { rc=$?; (( rc == 1 )) && return "$MAPPING_PROBE_REJECT"; return "$MAPPING_PROBE_FAILURE"; }
     done
