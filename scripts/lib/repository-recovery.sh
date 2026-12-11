@@ -72,7 +72,7 @@ gm_repo_check_locked() {
             case "$line" in
                 *'Permission denied'*|*'Input/output error'*|*'No space left on device'*) environment=yes ;;
                 'missing blob '*|'missing tree '*|'missing commit '*|'missing tag '*|*'hash mismatch'*|*'object corrupt or missing'*|*'invalid sha1 pointer'*|'fatal: loose object '*' is corrupt') damage=yes ;;
-                'error: inflate: data stream error '*|'error: unable to unpack '*' header'|'broken link from '*|'              to '*) ;;
+                'error: inflate: data stream error '*|'error: unable to unpack '*' header'|'error: unable to unpack header of '*|'broken link from '*|'              to '*) ;;
                 ''|'dangling blob '*|'dangling tree '*|'dangling commit '*|'dangling tag '*|'unreachable '*|'notice: HEAD points to an unborn branch '*|'notice: No default references') ;;
                 *) unknown=yes ;;
             esac
