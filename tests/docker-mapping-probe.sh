@@ -321,11 +321,12 @@ mapping_probe_check_proxy_tls() {
 }
 mapping_probe_upstream_tls_request() {
     local peer=$1 evidence=$2 rc=0 response
-    mapping_fixture_docker exec "$peer" curl --silent --show-error --fail \
+    [[ ! -e $evidence/upstream-tls.healthy.log && ! -L $evidence/upstream-tls.healthy.log && ! -e $evidence/upstream-tls.healthy.exit && ! -L $evidence/upstream-tls.healthy.exit ]] || return "$MAPPING_PROBE_FAILURE"
+    ( set -C; mapping_fixture_docker exec "$peer" curl --silent --show-error --fail \
         --connect-timeout 2 --max-time 10 --noproxy '*' \
         --resolve "$MAPPING_UPSTREAM_HOST:443:$MP_U" --cacert "$MAPPING_CLIENT_UPSTREAM_CA" \
-        "https://$MAPPING_UPSTREAM_HOST/health.txt" > "$evidence/upstream-tls.healthy.log" 2>&1 || rc=$?
-    printf '%s\n' "$rc" > "$evidence/upstream-tls.healthy.exit" || return "$MAPPING_PROBE_FAILURE"
+        "https://$MAPPING_UPSTREAM_HOST/health.txt" > "$evidence/upstream-tls.healthy.log" 2>&1 ) || rc=$?
+    ( set -C; printf '%s\n' "$rc" > "$evidence/upstream-tls.healthy.exit" ) || return "$MAPPING_PROBE_FAILURE"
     (( rc == 0 )) || return "$MAPPING_PROBE_FAILURE"
     response=$(cat "$evidence/upstream-tls.healthy.log") || return "$MAPPING_PROBE_FAILURE"
     [[ $response == "$MAPPING_UPSTREAM_HEALTH" ]] || return "$MAPPING_PROBE_FAILURE"
