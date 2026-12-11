@@ -331,13 +331,29 @@ mapping_probe_upstream_tls_request() {
     [[ $response == "$MAPPING_UPSTREAM_HEALTH" ]] || return "$MAPPING_PROBE_FAILURE"
 }
 mapping_probe_check_upstream_tls() {
-    local evidence=${4:-} peer attachment
+    local evidence=${4:-} peer id ledger entry seq scenario role hash digest run network_id image_id attachment
     [[ -d $evidence && ! -L $evidence && -n ${MP_P:-} && -n ${MP_U:-} && -n ${MAPPING_UPSTREAM_HOST:-} && -n ${MAPPING_CLIENT_UPSTREAM_CA:-} ]] || return "$MAPPING_PROBE_FAILURE"
     [[ ${MAPPING_ACK_GENERATION:-} == "${MAPPING_GENERATION:-${MAPPING_ASSERT_GENERATION:-}}" ]] || return "$MAPPING_PROBE_FAILURE"
+    local MAPPING_ASSERT_GENERATION=${MAPPING_GENERATION:-${MAPPING_ASSERT_GENERATION:-}}
+    mapping_fixture_state_load || return "$MAPPING_PROBE_FAILURE"
+    [[ ${MPF_RUN_ID:-} == "${MP_RUN_ID:-}" && $MPF_SCENARIO == mapping-probe && $MPF_PRODUCT_IMAGE == "$2" && $MPF_TOOLS_IMAGE == "$3" ]] || return "$MAPPING_PROBE_FAILURE"
     peer=$(mapping_probe_container) || return "$MAPPING_PROBE_FAILURE"
-    attachment=$(mapping_fixture_docker inspect -f '{{range $name,$net := .NetworkSettings.Networks}}{{$name}} {{$net.IPAddress}}{{end}}' "$peer") || return "$MAPPING_PROBE_FAILURE"
-    [[ $attachment == "$MP_NETWORK_NAME $MP_P" ]] || return "$MAPPING_PROBE_FAILURE"
-    mapping_probe_upstream_tls_request "$peer" "$evidence" || return "$MAPPING_PROBE_FAILURE"
+    ledger=$(resource_ledger_dir) || return "$MAPPING_PROBE_FAILURE"
+    resource_ledger_load "$ledger" || return "$MAPPING_PROBE_FAILURE"
+    id=$(mapping_fixture_docker inspect -f '{{.Id}}' "$peer") || return "$MAPPING_PROBE_FAILURE"
+    [[ $id =~ ^[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
+    entry=${RESOURCE_LEDGER_ACTIVE["container|$id"]:-}
+    [[ -n $entry ]] || return "$MAPPING_PROBE_FAILURE"
+    IFS='|' read -r seq scenario role hash digest run <<< "$entry"
+    [[ $scenario == mapping-probe && $role == probe && $run == "$MP_RUN_ID" && -n $digest ]] || return "$MAPPING_PROBE_FAILURE"
+    RESOURCE_LEDGER_DIR=$ledger RESOURCE_RUN=$MP_RUN_ID resource_verify_object container "$id" mapping-probe probe "$digest" || return "$MAPPING_PROBE_FAILURE"
+    network_id=$(mapping_network_id_load) || return "$MAPPING_PROBE_FAILURE"
+    [[ $network_id =~ ^[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
+    image_id=$(mapping_fixture_docker image inspect -f '{{.Id}}' "$2") || return "$MAPPING_PROBE_FAILURE"
+    [[ $image_id =~ ^sha256:[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
+    attachment=$(mapping_fixture_docker inspect -f '{{.HostConfig.NetworkMode}}|{{.State.Running}}|{{.Image}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").NetworkID}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").IPAddress}}|{{index .Config.Labels "gitdaemon.run"}}|{{index .Config.Labels "gitdaemon.scenario"}}|{{index .Config.Labels "gitdaemon.role"}}' "$id") || return "$MAPPING_PROBE_FAILURE"
+    [[ $attachment == "$MP_NETWORK_NAME|true|$image_id|$network_id|$MP_P|$MP_RUN_ID|mapping-probe|probe" ]] || return "$MAPPING_PROBE_FAILURE"
+    mapping_probe_upstream_tls_request "$id" "$evidence" || return "$MAPPING_PROBE_FAILURE"
 }
 mapping_probe_check_connect_dial() { return "$MAPPING_PROBE_FAILURE"; }
 mapping_probe_check_git_resolve() { return "$MAPPING_PROBE_FAILURE"; }
