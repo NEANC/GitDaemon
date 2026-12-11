@@ -319,7 +319,59 @@ mapping_probe_check_proxy_tls() {
     done
     return 0
 }
-mapping_probe_check_upstream_tls() { return "$MAPPING_PROBE_FAILURE"; }
+mapping_probe_upstream_tls_request() {
+    local peer=$1 evidence=$2 phase=$3 rc=0 response
+    mapping_fixture_docker exec "$peer" curl --silent --show-error --fail \
+        --connect-timeout 2 --max-time 10 --noproxy '*' \
+        --resolve "$MAPPING_UPSTREAM_HOST:443:$MP_U" --cacert "$MAPPING_CLIENT_UPSTREAM_CA" \
+        "https://$MAPPING_UPSTREAM_HOST/health.txt" > "$evidence/upstream-tls.$phase.log" 2>&1 || rc=$?
+    printf '%s\n' "$rc" > "$evidence/upstream-tls.$phase.exit" || return "$MAPPING_PROBE_FAILURE"
+    if [[ $phase == healthy || $phase == restored ]]; then
+        (( rc == 0 )) || return "$MAPPING_PROBE_FAILURE"
+        response=$(cat "$evidence/upstream-tls.$phase.log") || return "$MAPPING_PROBE_FAILURE"
+        [[ $response == "$MAPPING_UPSTREAM_HEALTH" ]] || return "$MAPPING_PROBE_FAILURE"
+    else
+        (( rc == 60 )) || return "$MAPPING_PROBE_FAILURE"
+        if [[ $phase == wrong-ca ]]; then
+            grep -Fq 'certificate problem' "$evidence/upstream-tls.$phase.log" || return "$MAPPING_PROBE_FAILURE"
+        else
+            grep -Fq 'alternative certificate subject name' "$evidence/upstream-tls.$phase.log" || return "$MAPPING_PROBE_FAILURE"
+        fi
+    fi
+}
+mapping_probe_check_upstream_tls() {
+    local evidence=${4:-} peer attachment ca_before ca_after ca_restored upstream_ca_before upstream_ca_after rc=0
+    [[ -d $evidence && ! -L $evidence && -n ${MP_P:-} && -n ${MP_U:-} && -n ${MAPPING_UPSTREAM_HOST:-} && -n ${MAPPING_CLIENT_UPSTREAM_CA:-} ]] || return "$MAPPING_PROBE_FAILURE"
+    [[ ${MAPPING_ACK_GENERATION:-} == "${MAPPING_GENERATION:-${MAPPING_ASSERT_GENERATION:-}}" ]] || return "$MAPPING_PROBE_FAILURE"
+    peer=$(mapping_probe_container) || return "$MAPPING_PROBE_FAILURE"
+    attachment=$(mapping_fixture_docker inspect -f '{{range $name,$net := .NetworkSettings.Networks}}{{$name}} {{$net.IPAddress}}{{end}}' "$peer") || return "$MAPPING_PROBE_FAILURE"
+    [[ $attachment == "$MP_NETWORK_NAME $MP_P" ]] || return "$MAPPING_PROBE_FAILURE"
+    mapping_probe_upstream_tls_request "$peer" "$evidence" healthy || return "$MAPPING_PROBE_FAILURE"
+    ca_before=$(mapping_tls_client_upstream_ca_hash) || return "$MAPPING_PROBE_FAILURE"
+    [[ $ca_before =~ ^[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
+    mapping_negative_wrong_ca upstream-ca.crt || return "$MAPPING_PROBE_FAILURE"
+    ca_after=$(mapping_tls_client_upstream_ca_hash) || rc=80
+    [[ $ca_after =~ ^[0-9a-f]{64}$ && $ca_after != "$ca_before" ]] || rc=80
+    if (( rc == 0 )); then mapping_probe_upstream_tls_request "$peer" "$evidence" wrong-ca || rc=80; fi
+    mapping_negative_upstream_ca_restore || return "$MAPPING_PROBE_FAILURE"
+    ca_restored=$(mapping_tls_client_upstream_ca_hash) || return "$MAPPING_PROBE_FAILURE"
+    [[ $ca_restored == "$ca_before" && $rc == 0 ]] || return "$MAPPING_PROBE_FAILURE"
+    upstream_ca_before=$(mapping_fixture_docker exec "$(mapping_upstream_container)" sha256sum "$MAPPING_ASSET_ROOT/upstream/tls/ca.crt") || return "$MAPPING_PROBE_FAILURE"
+    upstream_ca_before=${upstream_ca_before:0:64}
+    [[ $upstream_ca_before =~ ^[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
+    mapping_upstream_san_replace || return "$MAPPING_PROBE_FAILURE"
+    if ! mapping_upstream_san_restart; then rc=80; fi
+    if (( rc == 0 )); then mapping_upstream_san_leaf "$evidence" wrong || rc=80; fi
+    if (( rc == 0 )); then
+        upstream_ca_after=$(mapping_fixture_docker exec "$(mapping_upstream_container)" sha256sum "$MAPPING_ASSET_ROOT/upstream/tls/ca.crt") || rc=80
+        [[ ${upstream_ca_after:0:64} == "$upstream_ca_before" ]] || rc=80
+    fi
+    if (( rc == 0 )); then mapping_probe_upstream_tls_request "$peer" "$evidence" wrong-san || rc=80; fi
+    mapping_upstream_san_restore || return "$MAPPING_PROBE_FAILURE"
+    mapping_upstream_san_restart || return "$MAPPING_PROBE_FAILURE"
+    (( rc == 0 )) || return "$MAPPING_PROBE_FAILURE"
+    mapping_probe_upstream_tls_request "$peer" "$evidence" restored || return "$MAPPING_PROBE_FAILURE"
+}
 mapping_probe_check_connect_dial() { return "$MAPPING_PROBE_FAILURE"; }
 mapping_probe_check_git_resolve() { return "$MAPPING_PROBE_FAILURE"; }
 mapping_probe_check_bridge_drop() { return "$MAPPING_PROBE_FAILURE"; }
