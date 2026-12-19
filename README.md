@@ -340,6 +340,8 @@ Dockerfile 基于固定 Alpine manifest 组装依赖，所有 `RUN` 前均设置
 - 根文件系统只读。
 - 不使用 `privileged`、宿主机 PID 命名空间、宿主机网络命名空间或 Docker socket。
 - 不安装 SSH 客户端或服务端，不支持 SSH 回退和 SSH 私钥。
+- 迁移时移除 `--ssh`、`--ssh-key`、`ENABLE_SSH`、`SSH_KEY`、`SSH_AUTH_SOCK` 和 `SSH_AGENT_PID`。脚本检测到这些旧参数或变量会拒绝运行，不会删除历史密钥。
+- 已有镜像仓库的 `origin` 必须只解析到对应的 `https://github.com/owner/repo.git`。目标或协议不符时在修改引用规则前停止同步。同步进程忽略用户和系统 Git 配置，禁止通过其他传输协议拉取。迁移前备份原卷并检查旧仓库的来源和本地配置。
 - 不使用宿主机路径 bind mount。
 - 不把 GitHub Token 写入镜像、Git URL、命令参数或普通日志。
 - GitHub 地址数据只作为数据解析，不执行远端响应内容。
