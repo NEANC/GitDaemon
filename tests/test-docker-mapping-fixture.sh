@@ -773,19 +773,23 @@ mapping_network_create_registers() {
 mapping_isolation_check_behavior() {
     local base=$WORK/profile/base.tsv failed=0 scratch
     scratch=$(mktemp -d)
-    IT_EVIDENCE_DIR=$scratch
-    MP_WITNESS_CALIBRATED=1
+    IT_EVIDENCE_DIR=$scratch IT_CONTROL_DIR=$scratch/control
+    mkdir -p "$IT_CONTROL_DIR"
+    MP_WITNESS_CALIBRATED=1 MAPPING_ASSERT_CALIBRATED_GENERATION=gen1 MAPPING_ASSERT_GENERATION=gen1 MP_NETWORK_ID=netid-abc
     ISOLATION_BRIDGE=mmtest
-    network_control() {
+    mapping_control_request() {
+        [[ $1 == mapping-snapshot && $2 == gen1 && $3 == netid-abc && $4 == "$MP_PROFILE_SHA256" ]] || return 65
         CONTROL_SEQ=$((CONTROL_SEQ + 1))
         write_mapping_snapshot_base "$scratch/mapping-snapshot-$CONTROL_SEQ.rules" "$((CONTROL_SEQ * 10))" "$ISOLATION_BRIDGE"
         {
             printf '0 0 RETURN tcp -- * * 0.0.0.0/0 0.0.0.0/0 tcp dpt:19419\n'
+            printf '0 0 RETURN tcp -- * * 0.0.0.0/0 0.0.0.0/0 tcp dpt:19420\n'
             printf '0 0 RETURN udp -- * * 0.0.0.0/0 0.0.0.0/0 udp dpt:53\n'
             printf '0 0 RETURN tcp -- * * 0.0.0.0/0 0.0.0.0/0 tcp dpt:53\n'
         } > "$scratch/mapping-snapshot-$CONTROL_SEQ.witness"
     }
     mapping_probe_egress() { return 0; }
+    mapping_profile_load "$base" || return 1
     CONTROL_SEQ=0
     mapping_isolation_check product-id gen1 "$base" || { printf 'valid isolation rejected\n'; failed=1; }
     # 桥名核验失败：DROP 规则的桥不是冻结桥 m$RUN，计数解析必须拒绝。

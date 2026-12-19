@@ -6,6 +6,42 @@ source "$HERE/docker-mapping-assertions.sh"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
+# 在没有 jq 的本地回归环境中提供校验夹具需要的最小 JSON 解析器。
+if ! command -v jq >/dev/null 2>&1; then
+    jq() {
+        local expression path run scenario content value
+        while [[ $# -gt 0 ]]; do
+            case $1 in
+                -e|-r) shift ;;
+                --arg) [[ $# -ge 3 ]] || return 2; [[ $2 == run ]] && run=$3; [[ $2 == scenario ]] && scenario=$3; shift 3 ;;
+                *) expression=$1; path=$2; break ;;
+            esac
+        done
+        [[ -n ${expression:-} && -n ${path:-} ]] || return 2
+        content=$(cat "$path") || return 1
+        [[ $content == \[*\] && $content == *'"Id":"'* ]] || return 1
+        case $expression in
+            '.') return 0 ;;
+            'if type == "array" and length == 1 then .[0].Id // empty else empty end')
+                value=$(sed -n 's/.*"Id":"\([^"]*\)".*/\1/p' "$path")
+                [[ -n $value ]] || return 1
+                printf '%s\n' "$value"
+                ;;
+            '.[0].Name // empty')
+                value=$(sed -n 's/.*"Name":"\([^"]*\)".*/\1/p' "$path")
+                [[ -n $value ]] || return 1
+                printf '%s\n' "$value"
+                ;;
+            *gitdaemon.run*)
+                grep -Fq '"gitdaemon.run":"'"$run"'"' "$path" || return 1
+                grep -Fq '"gitdaemon.scenario":"'"$scenario"'"' "$path" || return 1
+                grep -Fq '"gitdaemon.role":"product"' "$path" || return 1
+                ;;
+            *) return 2 ;;
+        esac
+    }
+fi
+
 profile_write() {
     printf 'schema_version\t1\nrun_id\tmtest\ncidr\t140.82.112.0/24\ngateway\t140.82.112.1\nP\t140.82.112.10\nU\t140.82.112.11\nX\t140.82.112.12\nD\t140.82.112.13\nN\t140.82.112.14\nnetwork_name\tgm-mtest-m-net\nbridge\tmmtest\n' > "$1"
 }

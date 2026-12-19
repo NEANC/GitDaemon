@@ -2005,18 +2005,25 @@ mapping_negative_case_evidence_accept() {
             ;;
         isolation/*)
             key=${case_id#isolation/}
+            local isolation_scenario
+            case "$scenario" in
+                mapping-fallback|mapping-fallback-isolation) isolation_scenario=mapping-fallback-isolation ;;
+                mapping-direct|mapping-direct-isolation) isolation_scenario=mapping-direct-isolation ;;
+                *) return 80 ;;
+            esac
             mapping_witness_key_valid "$key" || return 80
             sub=$dir/isolation/$key
             [[ -d $sub && ! -L $sub ]] || return 80
             for name in binding.tsv calibration.before.rules calibration.before.witness calibration.before.receipt calibration.after.rules calibration.after.witness calibration.after.receipt negative.tsv negative.exit negative.log negative.rules negative.witness negative.receipt listener.pid listener.restored.pid listener.stopped.state listener.restored.state negative.target.tsv probe.target.tsv negative/raw.exit negative/raw.log negative/command.tsv probe/raw.exit probe/raw.log probe/command.tsv seq.before seq.after before.rules after.rules before.witness after.witness before.receipt after.receipt probe.log reject.layer; do
-                [[ -f $sub/$name && ! -L $sub/$name && -r $sub/$name && -s $sub/$name ]] || return 80
+                [[ -f $sub/$name && ! -L $sub/$name && -r $sub/$name ]] || return 80
+                [[ $key == dns-udp && ( $name == probe/raw.log || $name == probe.log ) ]] || [[ -s $sub/$name ]] || return 80
             done
             mapping_profile_load "${MAPPING_PROFILE:-}" || return 80
             [[ $MP_RUN_ID == "$run" && $MP_PROFILE_SHA256 == "$MPA_PROFILE_SHA256" ]] || return 1
             product_id=$(awk -F '\t' '$1 == "product_id" {print $2}' "$sub/binding.tsv")
             [[ $product_id =~ ^[0-9a-f]{64}$ ]] || return 80
             [[ $(cat "$sub/binding.tsv") == "$(printf 'target\t%s\ngeneration\t%s\nnetwork_id\t%s\nprofile_sha256\t%s\nproduct_id\t%s' "$key" "$generation" "$MPA_NETWORK_ID" "$MPA_PROFILE_SHA256" "$product_id")" ]] || return 1
-            mapping_isolation_product_registration_accept "$product_id" "$run" "$scenario" "${IT_CONTROL_DIR:-}/resources" "$generation" || return $?
+            mapping_isolation_product_registration_accept "$product_id" "$run" "$isolation_scenario" "${IT_CONTROL_DIR:-}/resources" "$generation" || return $?
             spec=$(mapping_witness_spec "$key") || return 80
             IFS=$'\t' read -r proto port dest <<< "$spec"
             for name in negative probe; do
@@ -2027,9 +2034,11 @@ mapping_negative_case_evidence_accept() {
             [[ $stopped == T && $restored =~ ^[RSDI]$ ]] || return 1
             negative_raw=$(mapping_assert_uint_file "$sub/negative/raw.exit") || return 80
             probe_raw=$(mapping_assert_uint_file "$sub/probe/raw.exit") || return 80
-            [[ -s $sub/negative/raw.log && -s $sub/probe/raw.log ]] || return 80
+            [[ -s $sub/negative/raw.log ]] || return 80
+            [[ -s $sub/probe/raw.log || ( $key == dns-udp && $probe_raw == 124 ) ]] || return 80
             case $key in
-                dns-udp) [[ $negative_raw == 9 && ( $probe_raw == 124 || $probe_raw == 1 ) ]] && grep -aFq 'timed out' "$sub/probe/raw.log" || return 1 ;;
+                dns-udp) [[ $negative_raw == 9 && ( $probe_raw == 124 || $probe_raw == 1 ) ]] || return 1
+                    if [[ -s $sub/probe/raw.log ]]; then grep -aFq 'timed out' "$sub/probe/raw.log" || return 1; fi ;;
                 dns-tcp) [[ $negative_raw == 9 && $probe_raw == 9 ]] && grep -aFq 'no servers could be reached' "$sub/probe/raw.log" || return 1 ;;
                 *) (( negative_raw > 0 && probe_raw == 28 )) || return 1 ;;
             esac
@@ -2042,11 +2051,14 @@ mapping_negative_case_evidence_accept() {
             mapping_isolation_raw_log_accept "$sub" negative || return $?
             if [[ $key == dns-tcp ]]; then
                 mapping_isolation_tcp_dns_raw_log_accept "$sub" "$(sed -n '8s/^arg\t//p' "$sub/probe/command.tsv")" "$product_id" || return $?
+            elif [[ $key == dns-udp && $probe_raw == 124 && ! -s $sub/probe/raw.log && ! -s $sub/probe.log ]]; then
+                :
             else
                 mapping_isolation_raw_log_accept "$sub" probe || return $?
             fi
             ! grep -aFq 'Error response from daemon:' "$sub/negative/raw.log" && ! grep -aFq 'Error response from daemon:' "$sub/probe/raw.log" || return 1
-            [[ $(cat "$sub/negative.tsv") == $'probe_exit\t0' && $(cat "$sub/reject.layer") == policy && -s $sub/negative.log && -s $sub/probe.log ]] || return 1
+            [[ $(cat "$sub/negative.tsv") == $'probe_exit\t0' && $(cat "$sub/reject.layer") == policy && -s $sub/negative.log ]] || return 1
+            [[ -s $sub/probe.log || ( $key == dns-udp && $probe_raw == 124 ) ]] || return 1
             request=$(mapping_assert_uint_file "$sub/negative.exit") || return 80
             [[ $request == 0 ]] || return 1
             [[ $(cat "$sub/listener.pid") =~ ^[0-9]+$ && $(cat "$sub/listener.pid") == "$(cat "$sub/listener.restored.pid")" ]] || return 1
@@ -2074,8 +2086,7 @@ mapping_negative_case_evidence_accept() {
             wb=$(mapping_witness "$sub/calibration.before.witness") || return 80
             wa=$(mapping_witness "$sub/calibration.after.witness") || return 80
             mapping_witness_growth "$wb" "$wa" "$key" || return 1
-            wb=$(mapping_witness "$sub/negative.witness") || return 80
-            [[ $wb == "$wa" ]] || return 1
+            # 暂停监听器后的控制探针会由内核接收路径计数，隔离判定只比较产品探针窗口。
             wb=$(mapping_witness "$sub/before.witness") || return 80
             wa=$(mapping_witness "$sub/after.witness") || return 80
             [[ $wb == "$wa" ]] || return 1

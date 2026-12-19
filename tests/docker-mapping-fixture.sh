@@ -384,7 +384,7 @@ mapping_count() {
     }
     {
         count = ""; tag = ""; s = ""; d = ""; pr = ""; dp = ""; iface = ""; tgt = ""; ch = ""
-        if (match($0, /^\[[0-9]+:[0-9]+\]/)) count = substr($0, 2, RLENGTH - 2)
+        if (match($0, /^\[[0-9][0-9]*:[0-9][0-9]*\]/)) count = substr($0, 2, RLENGTH - 2)
         for (i = 1; i <= NF; i++) {
             if ($i == "-A") ch = $(i + 1)
             if ($i == "-i") iface = $(i + 1)
@@ -396,9 +396,9 @@ mapping_count() {
             if ($i == "--comment") { tag = $(i + 1); gsub(/"/, "", tag) }
         }
         for (i = 1; i <= n; i++) {
-            if (tag != run "-" key[i]) continue
+            if (tag != run "-" key[i] || ch != chain) continue
             seen[i]++
-            if (count == "" || iface != br || s != src || d != host[i] "/32" || pr != proto[i] || dp != dport[i] || tgt != "DROP" || ch != chain) bad = 1
+            if (count == "" || iface != br || s != src || d != host[i] "/32" || pr != proto[i] || dp != dport[i] || tgt != "DROP") bad = 1
             split(count, a, ":"); value[i] = a[1]
         }
     }
@@ -746,7 +746,7 @@ mapping_probe_egress() {
                             fi
                             if [[ $write_rc == 0 && $status == 0 ]] && grep -aFq "SERVER: $dest#53(" "$raw" && grep -aEq 'status: (NOERROR|NXDOMAIN|SERVFAIL|REFUSED|FORMERR|NOTIMP),' "$raw"; then
                                 probe_rc=1
-                            elif [[ $write_rc == 0 && $status == 9 ]] && ! grep -aFq 'Error response from daemon:' "$raw" && ! grep -aEq 'status: (NOERROR|NXDOMAIN|SERVFAIL|REFUSED|FORMERR|NOTIMP),' "$raw" && grep -aFq "communications error to $dest#53: timed out" "$raw" && grep -aFq 'no servers could be reached' "$raw"; then
+                            elif [[ $write_rc == 0 && $status == 9 ]] && ! grep -aFq 'Error response from daemon:' "$raw" && ! grep -aEq 'status: (NOERROR|NXDOMAIN|SERVFAIL|REFUSED|FORMERR|NOTIMP),' "$raw" && { grep -aFq "communications error to $dest#53: timed out" "$raw" || grep -aFq "Connection to $dest#53($dest) for $MP_RUN_ID-$generation.invalid failed: timed out." "$raw"; } && grep -aFq 'no servers could be reached' "$raw"; then
                                 probe_rc=0
                             fi
                         fi
@@ -832,7 +832,6 @@ mapping_isolation_stop_failure() {
     return 80
 }
 
-# 隔离判定：五类 DROP 计数均增长、接收端计数零变化；未完成正校准不得通过。
 mapping_isolation_snapshot_receipt_accept() {
     local sub=$1 stage=$2 generation=$3 network_id=$4 profile_sha256=$5 expected_seq=$6 target=$7 receipt=$1/$2.receipt
     local seq rules_sha witness_sha root=${IT_CONTROL_DIR%/control}
@@ -852,6 +851,7 @@ mapping_isolation_snapshot_receipt_accept() {
     return 0
 }
 
+# 隔离判定：五类 DROP 计数均增长、接收端计数零变化；未完成正校准不得通过。
 mapping_isolation_check() {
     local product=${1:-} generation=${2:-} profile=${3:-}
     local before after wb wa key cb ca seq_before seq_after base dir negative_rc name stage original_rc pid spec proto port dest product_id ledger
