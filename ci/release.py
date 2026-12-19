@@ -148,3 +148,13 @@ def runtime_archive(stream, manifest_digest, files, role):
             entry = tarfile.TarInfo(name)
             entry.size = len(data)
             tar.addfile(entry, io.BytesIO(data))
+
+
+def publish(tag, latest, sha, expected, lookup, copy, query):
+    """同名标签仅允许同提交重建，正式标签读回一致后再更新 latest。"""
+    old = lookup(tag)
+    require(old is None or old == sha, "标签冲突或已有提交不可核验")
+    for destination in ([tag, "latest"] if latest else [tag]):
+        copy(destination)
+        require(query(destination) == expected, "远端摘要不匹配")
+        print(f"已核验 {destination} {expected}", flush=True)

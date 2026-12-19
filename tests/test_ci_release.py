@@ -142,5 +142,18 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(tar.extractfile(item["Layers"][0]).read(), b"layer data")
             self.assertNotIn("index.json", tar.getnames())
 
+    def test_publish_order(self):
+        """旧提交冲突禁止写入，正式标签核验失败不得更新 latest。"""
+        writes = []
+        r.publish("v1", True, SHA, "digest", lambda _: SHA, writes.append, lambda _: "digest")
+        self.assertEqual(writes, ["v1", "latest"])
+        for old in ("x"*40, ""):
+            with self.assertRaises(ValueError):
+                r.publish("v1", True, SHA, "digest", lambda _: old, writes.append, lambda _: "digest")
+        with self.assertRaises(ValueError):
+            r.publish("v2", True, SHA, "digest", lambda _: None, writes.append, lambda _: "other")
+        self.assertEqual(writes, ["v1", "latest", "v2"])
+
+
 if __name__ == "__main__":
     unittest.main()
