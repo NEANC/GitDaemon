@@ -113,7 +113,7 @@ integration_helper_policy() {
         container:*)
             target=${mode#container:}
             [[ $(integration_docker inspect -f '{{index .Config.Labels "gitdaemon.run"}}' "$target") == "$IT_RUN_ID" ]] || return 1
-            if [[ ${IT_MAPPING:-0} == 1 ]]; then
+            if [[ ${IT_MAPPING:-0} == 1 && $IT_NETWORK == "gm-$IT_RUN_ID-m-net" ]]; then
                 # 共享 netns 必须匹配本轮登记产品，且只允许单一映射网络附件。
                 mapping_policy_check "$target" product "$IT_MAPPING_PROFILE" || return $?
             else
@@ -263,7 +263,7 @@ docker() {
     case "$network" in
         none|container:*) ;;
         "$IT_NETWORK")
-            if [[ ${IT_MAPPING:-0} == 1 ]]; then
+            if [[ ${IT_MAPPING:-0} == 1 && $IT_NETWORK == "gm-$IT_RUN_ID-m-net" ]]; then
                 # 映射角色使用冻结档案中的 DNS 地址与独立映射 CA 卷，不改旧网络通配。
                 mapping_profile_load "$IT_MAPPING_PROFILE" || return 77
                 safe+=(--dns "$MP_D" --sysctl net.ipv6.conf.all.disable_ipv6=1)
@@ -276,7 +276,7 @@ docker() {
         *) printf '禁止未授权网络：%s\n' "$network" >&2; return 77 ;;
     esac
     if [[ -n $name && $entry == 0 ]]; then
-        if [[ ${IT_MAPPING:-0} == 1 ]]; then
+        if [[ ${IT_MAPPING:-0} == 1 && $IT_NETWORK == "gm-$IT_RUN_ID-m-net" ]]; then
             # 映射模式按角色赋冻结地址：只有 product 用 P，其余角色用各自档案地址。
             mapping_profile_load "$IT_MAPPING_PROFILE" || return 77
             [[ $network == "$MP_NETWORK_NAME" ]] || return 77

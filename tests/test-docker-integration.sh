@@ -167,7 +167,7 @@ IT_RESIDUAL_COUNT=0
 # o1 使用明确场景白名单；c2 保留历史共享空卷与 TZ 前置。
 # 单项映射 mode 只选择映射组，不跑旧业务组，也不能作为 full 结论。
 integration_group_selected() {
-    if [[ -n $IT_MAPPING_SCENARIO ]]; then
+    if [[ -n $IT_MAPPING_SCENARIO || -n ${IT_MAPPING_ORDER:-} ]]; then
         [[ $1 == mapping ]] && return 0
         return 1
     fi
@@ -180,7 +180,7 @@ integration_group_selected() {
 }
 
 # 必需映射分组未真实执行（单项 mode 或旧过滤选择）即记为延期：full 判定不得据此通过。
-if [[ -n $IT_MAPPING_SCENARIO ]] || ! integration_group_selected mapping; then IT_DEFERRED=1; fi
+if [[ -n $IT_MAPPING_SCENARIO || -n ${IT_MAPPING_ORDER:-} ]] || ! integration_group_selected mapping; then IT_DEFERRED=1; fi
 
 # 阶段 C-2 有界停止场景：独立命名网络 + 「快速失败/挂起」TCP 端点夹具 + 共享 PID 命名空间的采样侧车。
 # 夹具在 443 上接受后立即关闭（使首次同步/首次刷新快速失败，容器能进入就绪）；
@@ -3063,6 +3063,7 @@ if ! docker_available; then
     exit 77
 fi
 
+if integration_group_selected network; then
 write_compose_override
 
 COMPOSE_ENABLED=0
@@ -3364,14 +3365,8 @@ check_auth_sync '凭据夹具：真实 Git 客户端无凭据访问被拒绝（�
 fixture_step '凭据夹具：释放产品地址和上游别名' fixture_release_shared_endpoints "$AUTH_PROD" "$AUTH_UP"
 fi
 
-# 新映射组（独立 internal 网络 + 双 CA 直拨代理）：full 跑正例与 DNS/TLS/隔离负例；
-# 单项 mode 只选对应场景，其汇总缺少另一正例与全部负例，不能作为 full 结论。
-if integration_group_selected mapping; then
-    source "$ROOT/tests/docker-mapping-assertions.sh"
-    source "$ROOT/tests/docker-wrong-proxy-san.sh"
-    export MAPPING_PROFILE MAPPING_PRODUCT_IMAGE MAPPING_TOOLS_IMAGE
-    integration_register_mapping_group
 fi
+
 
 # 场景 S11 前置：强杀重建相关产品改动的定向行为用例（无需 Compose），
 # 使「复位陈旧服务状态移除陈旧 pidfile」具备独立于 S6 的红绿覆盖。
@@ -3390,6 +3385,19 @@ c2_run_scenario timedsync 1 TERM
 c2_run_scenario timedsync 1 INT
 c2_run_scenario timedhosts 1 TERM
 c2_run_scenario timedhosts 1 INT
+fi
+
+# 新映射组（独立 internal 网络 + 双 CA 直拨代理）：full 跑正例与 DNS/TLS/隔离负例；
+# 单项 mode 只选对应场景，其汇总缺少另一正例与全部负例，不能作为 full 结论。
+if integration_group_selected mapping; then
+    source "$ROOT/tests/docker-mapping-assertions.sh"
+    source "$ROOT/tests/docker-wrong-proxy-san.sh"
+    export MAPPING_PROFILE MAPPING_PRODUCT_IMAGE MAPPING_TOOLS_IMAGE
+    # 两个组使用相同的见证子网和容器名，先按登记清空旧组。
+    if integration_group_selected network; then
+        network_fixture_stop || exit 80
+    fi
+    integration_register_mapping_group
 fi
 
 printf '容器实机集成检查：%s；断言失败：%s；夹具失败：%s；显式延期：%s\n' "$CHECKS" "$FAILURES" "$FIXTURE_FAILURES" "$IT_DEFERRED"

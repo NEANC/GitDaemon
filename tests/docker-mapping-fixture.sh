@@ -309,11 +309,12 @@ mapping_prepare() {
         entry=${RESOURCE_LEDGER_ACTIVE[$key]:-}
         [[ $entry != *'|mapping|witness|'* && $entry != *'|mapping|witness-network|'* ]] || return 80
     done
+    # Full 的旧见证桥 w$RUN 仍有回程拒绝规则，映射校准使用独立桥。
     resource_create_register network mapping witness-network -- \
         resource_docker network create \
         --label "gitdaemon.run=$MP_RUN_ID" --label gitdaemon.scenario=mapping \
         --label gitdaemon.role=witness-network --ipv6=false \
-        --subnet 172.30.244.0/24 -o "com.docker.network.bridge.name=w$MP_RUN_ID" \
+        --subnet 172.30.244.0/24 -o "com.docker.network.bridge.name=mw$MP_RUN_ID" \
         "gm-$MP_RUN_ID-w-net" || return 80
     mapping_fixture_run mapping witness -d --name "gm-$MP_RUN_ID-witness" \
         $MAPPING_SAFE_OPTIONS --network "gm-$MP_RUN_ID-w-net" --ip 172.30.244.53 \
