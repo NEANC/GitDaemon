@@ -512,7 +512,20 @@ docker compose config --quiet
 
 实机网络验收必须经过 [网络守卫](tests/docker-network-guard.sh)。禁止直接设置 `IT_NETWORK_GUARD_READY=1` 绕过守卫。定向检查沿用已授权宿主，`full` 通过独立网络、挂载命名空间和私有 Docker 守护进程执行。外层管理员管理隔离环境，业务用户为 `gmtest`，产品容器保持 `10001:10001`、只读根和最小权限。
 
-[断网回归](ci/regression.sh) 接受已导入镜像的完整本地 ID。它从候选程序层取出脚本，用一次性命名卷执行 `--static-only`，仅覆盖脚本行为和容器静态检查。完整网络验收必须另行成功。已授权的隔离测试机可用以下命令重放本轮冻结输入。
+在隔离测试机上先导入已核验的候选镜像，再用完整本地镜像 ID 运行以下三项检查。它们各自创建临时命名卷，使用只读根文件系统和 UID/GID `10001:10001`，禁用外部网络。任一检查或清理失败都应停止验收。
+
+```bash
+set -e
+read -r -p '请输入已导入的候选镜像引用：' candidate
+id=$(docker image inspect --format '{{.Id}}' "$candidate")
+bash tests/test-ci-import.sh "$id"
+bash tests/test-ci-restore.sh "$id"
+bash ci/regression.sh "$id"
+```
+
+[导入检查](tests/test-ci-import.sh) 复核凭据权限、无效快照保留和锁互斥。[恢复演练](tests/test-ci-restore.sh) 在断网环境中创建测试仓库，停机后将整卷归档传入另一新卷，比较两次启动的 HEAD，并验证 `fsck`、克隆和拒绝推送。演练只使用临时测试数据，生产备份仍需单独做恢复验证。
+
+[断网回归](ci/regression.sh) 从候选程序层取出脚本，执行 `--static-only`，覆盖脚本行为和容器静态检查。完整网络验收必须另行成功。已授权的隔离测试机可用以下命令重放本轮冻结输入。
 
 ```bash
 # 由外层管理员在 root 拥有的冻结源码目录中执行，目录内应有 input-git-state.txt。
