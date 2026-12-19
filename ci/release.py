@@ -56,9 +56,10 @@ def release_tag(event, ref, sha):
     return ref, True
 
 
-def artifact(items, run):
+def artifact(items, run, role="candidate"):
     """拒绝旧轮次、重复、过期、体积异常和缺失平台摘要的产物。"""
-    name = f"candidate-{run['id']}-{run['run_attempt']}"
+    require(role in ("candidate", "tools"), "非法产物用途")
+    name = f"{role}-{run['id']}-{run['run_attempt']}"
     found = [a for a in items if a["name"] == name]
     require(len(found) == 1, "本轮候选产物不唯一")
     item = found[0]
@@ -69,13 +70,13 @@ def artifact(items, run):
     return item
 
 
-def unpack(raw, expected):
+def unpack(raw, expected, role="candidate"):
     """先验平台摘要，再按唯一固定文件名读取，绝不展开外部路径。"""
     require(len(raw) <= LIMIT and digest(raw) == expected, "ZIP 摘要错误")
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         require(len(z.infolist()) == 1, "ZIP 条目不唯一")
         info = z.infolist()[0]
-        require(info.orig_filename == "candidate.tar" and 0 < info.file_size <= LIMIT
+        require(role in ("candidate", "tools") and info.orig_filename == role + ".tar" and 0 < info.file_size <= LIMIT
                 and stat.S_IFMT(info.external_attr >> 16) in (0, stat.S_IFREG), "ZIP 成员非法")
         with z.open(info) as member:
             data = member.read(LIMIT + 1)
