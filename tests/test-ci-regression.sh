@@ -9,4 +9,8 @@ grep -Fq 'cp -R /usr/local/lib/git-mirror scripts' ci/regression.sh
 if grep -Fq 'tar -cf - scripts' ci/regression.sh; then exit 1; fi
 grep -Fq 'bash tests/test-git-mirror.sh --static-only' ci/regression.sh
 grep -Fq -- '--read-only --network none --user 10001:10001 --cap-drop ALL' ci/regression.sh
-printf 'PASS 使用候选程序层执行断网回归\n'
+rc=0
+bash tests/test-ci-import.sh latest || rc=$?
+[[ $rc == 64 ]]
+grep -Fq 'record_test import bash tests/test-ci-import.sh "$id"' ci/verify.sh
+printf 'PASS 使用候选程序层执行断网回归和导入验证\n'
