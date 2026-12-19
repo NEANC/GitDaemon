@@ -206,13 +206,13 @@ setup_replacement() {
     GM_TRANSPORT_SEQUENCE=(system)
     UPSTREAM=$RUN_ROOT/upstream.git
     git clone -q --bare --no-local "$DIR" "$UPSTREAM" || return 1
+    # 地址预检读取原始 GitHub URL，仅在真实传输边界接入本地裸库。
     git() {
-        local -a args=("$@")
-        local index
-        for index in "${!args[@]}"; do
-            if [[ ${args[$index]} == https://github.com/owner/repo.git ]]; then args[$index]=$UPSTREAM; fi
-        done
-        command git "${args[@]}"
+        if [[ " $* " == *' fetch '* || " $* " == *' ls-remote '* ]]; then
+            GIT_ALLOW_PROTOCOL=file command git -c "url.file://$UPSTREAM.insteadOf=https://github.com/owner/repo.git" "$@"
+        else
+            command git "$@"
+        fi
     }
     local oid
     oid=$(git --git-dir="$DIR" rev-parse HEAD) || return 1

@@ -218,15 +218,28 @@ transport_label() {
     esac
 }
 
+# 在修改引用配置前核对全部实际拉取地址，拒绝卷内 origin 或 URL 改写改变同步目标。
+gm_require_github_origin() {
+    local repo=$1 dir=$2 actual expected=https://github.com/$1.git
+    gm_validate_repo_name "$repo" || return 1
+    actual=$(git --git-dir="$dir" remote get-url --all origin) || return 1
+    [[ $actual == "$expected" ]] || { gm_error "仓库 $repo 的上游与固定 HTTPS 地址不符"; return 1; }
+    GIT_ALLOW_PROTOCOL=https
+}
+
 # 拉取单个仓库，成功后缩减范围并跟随默认 HEAD，不改变发布入口。
 update_repo() {
     local repo=$1 dir=$2 branches=$3 remote_head line attempt label remote_url
+    local -x GIT_ALLOW_PROTOCOL=https GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=0
+    local GIT_CONFIG_PARAMETERS GIT_SSL_NO_VERIFY
+    unset GIT_CONFIG_PARAMETERS GIT_SSL_NO_VERIFY
     local GM_SYNC_DIAGNOSTIC
     local -A classification=()
     local -a chosen=()
     GM_SYNC_STAGE=config GM_SYNC_TRANSPORT_ONLY=no GM_SYNC_CONVERGED=no
     GM_SYNC_DIAGNOSTIC=$(mktemp "${LOG_FILE%/*}/sync-diagnostic.XXXXXXXX") || return 1
     GM_SYNC_LAST_LOG=$GM_SYNC_DIAGNOSTIC
+    gm_require_github_origin "$repo" "$dir" || return 1
     LC_ALL=C configure_fetch "$dir" "$branches" 2>>"$GM_SYNC_DIAGNOSTIC" || return 1
     remote_url=$(LC_ALL=C git --git-dir="$dir" remote get-url origin 2>>"$GM_SYNC_DIAGNOSTIC") || return 1
     GM_SYNC_STAGE=fetch

@@ -66,7 +66,7 @@ test_completed_replacement_fetches() {
     tree=$(git --git-dir="$upstream" mktree < /dev/null) || return 1
     oid=$(printf 'new upstream\n' | git -c user.name=test -c user.email=test@example.invalid --git-dir="$upstream" commit-tree "$tree") || return 1
     git --git-dir="$upstream" update-ref refs/heads/main "$oid" || return 1
-    git --git-dir="$dir" remote add origin "$upstream" || return 1
+    use_local_startup_upstream || return 1
     local -A replacement=([schema]=1 [repo]=owner/first [operation]="$operation" [phase]=cleanup_complete [old_identity]=0-1 [new_identity]="$(stat -c '%d-%i' "$dir")" [generation]=1 [config]="$(gm_repo_config_identity owner/first)" [boot]="$operation" [published_boot]="$operation" [reason]=complete)
     mkdir -p "$RUN_ROOT/quarantine/$operation" || return 1
     gm_repo_replacement_commit owner/first replacement || return 1

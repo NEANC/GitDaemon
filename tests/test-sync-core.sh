@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 同步核心行为测试：以本地临时 bare 上游构造确定性场景，不访问公网。
 set -uo pipefail
+umask 077
 ROOT=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/git-sync-core.XXXXXXXX") || exit 1
 CHECKS=0
@@ -22,6 +23,10 @@ fi
 
 # 同步函数读取的运行时变量固定为本地值，默认走系统 DNS 传输路径，避免宿主环境影响断言。
 export GITHUB_HOST=github.com
+# 离线算法测试只允许本地文件传输，生产地址策略由 test-production-boundaries.sh 独立验证。
+gm_require_github_origin() {
+    GIT_ALLOW_PROTOCOL=file
+}
 GM_TRANSPORT_SEQUENCE=(system)
 export LOG_FILE=$TEST_ROOT/sync.log
 : > "$LOG_FILE"

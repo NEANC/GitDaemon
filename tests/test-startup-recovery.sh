@@ -8,6 +8,25 @@ TEST_ROOT=$(mktemp -d) || exit 1
 trap 'rm -rf -- "$TEST_ROOT"' EXIT
 CHECKS=0 FAILURES=0
 
+# 只在真实传输命令交给 Git 时改接本地夹具；预检始终读取正式的 HTTPS origin。
+use_local_startup_upstream() {
+    export STARTUP_GIT_BIN=$(command -v git)
+    mkdir -p "$RUN_ROOT/fixture-bin" || return 1
+    cat > "$RUN_ROOT/fixture-bin/git" <<'LOCALGIT'
+#!/usr/bin/env bash
+for arg in "$@"; do
+    if [[ $arg == fetch || $arg == ls-remote ]]; then
+        export GIT_ALLOW_PROTOCOL=file
+        exec "$STARTUP_GIT_BIN" -c "url.file://$RUN_ROOT/upstream.git.insteadOf=https://github.com/owner/first.git" "$@"
+    fi
+done
+exec "$STARTUP_GIT_BIN" "$@"
+LOCALGIT
+    chmod 700 "$RUN_ROOT/fixture-bin/git" || return 1
+    export PATH="$RUN_ROOT/fixture-bin:$PATH"
+    git --git-dir="$RUN_ROOT/repos/owner/first.git" remote add origin https://github.com/owner/first.git
+}
+
 setup_startup() {
     source "$ROOT/scripts/deploy-git-mirror.sh"
     gm_bootstrap_user_runlevel() { return 0; }
@@ -208,7 +227,7 @@ test_cli_sync_validates_live_generation() {
     setup_startup cli-generation || return 1
     local dir=$RUN_ROOT/repos/owner/first.git
     git init -q --bare "$RUN_ROOT/upstream.git" || return 1
-    git --git-dir="$dir" remote add origin "$RUN_ROOT/upstream.git" || return 1
+    use_local_startup_upstream || return 1
     gm_startup_prepare && gm_startup_checks || return 1
     gm_without_container_lease env -u GM_BOOT_GENERATION "$INSTALL_ROOT/git-mirror-sync.sh" --repo owner/first || return 1
     [[ -f $dir/git-daemon-export-ok ]] || return 1

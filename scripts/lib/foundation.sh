@@ -688,6 +688,8 @@ gm_set_instance_environment() {
     XDG_CACHE_HOME=$RUN_ROOT/cache
     TMPDIR=$RUN_ROOT/tmp
     export RUN_ROOT INSTALL_ROOT HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR XDG_CACHE_HOME TMPDIR
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=0
+    unset GIT_CONFIG_PARAMETERS GIT_SSL_NO_VERIFY
 }
 
 # 检查实例私有目录的实际权限，拒绝通过修改现存目录来掩盖错误。

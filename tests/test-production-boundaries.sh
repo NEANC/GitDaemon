@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 验证旧配置和非 root 导入的真实拒绝行为。
+# 验证旧配置、上游限制和非 root 导入的真实拒绝行为。
 set -uo pipefail
 umask 077
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -29,6 +29,25 @@ legacy_env() {
     gm_load_config "$work/none"
 }
 
+# 使用本地裸仓库检查错误来源在修改引用配置之前就被拒绝。
+reject_untrusted_origin() {
+    local dir=$work/mirror.git url
+    git init --bare -q "$dir" && git init --bare -q "$work/local.git" || return 1
+    git --git-dir="$dir" remote add origin "$work/local.git" || return 1
+    GM_TRANSPORT_SEQUENCE=(system)
+    for url in "$work/local.git" https://github.com/other/repo.git; do
+        git --git-dir="$dir" remote set-url origin "$url" || return 1
+        git --git-dir="$dir" config remote.origin.fetch '+refs/heads/keep:refs/heads/keep' || return 1
+        GM_TRANSPORT_SEQUENCE=()
+        update_repo owner/repo "$dir" '' && return 1
+        [[ $(git --git-dir="$dir" config remote.origin.fetch) == '+refs/heads/keep:refs/heads/keep' ]] || return 1
+    done
+    git --git-dir="$dir" remote set-url origin https://github.com/owner/repo.git || return 1
+    git --git-dir="$dir" config url.file://local/.insteadOf https://github.com/ || return 1
+    update_repo owner/repo "$dir" '' && return 1
+    [[ $(git --git-dir="$dir" config remote.origin.fetch) == '+refs/heads/keep:refs/heads/keep' ]]
+}
+
 # 导入命令使用固定目标，禁止凭据回显，失败保留上一版。
 import_private_data() {
     local cmd=$root/scripts/git-daemon-config.sh token=$RUN_ROOT/secrets/github-token snap=$RUN_ROOT/hosts/github-hosts.snapshot msg
@@ -48,5 +67,6 @@ import_private_data() {
 }
 
 check_boundary legacy_env
+check_boundary reject_untrusted_origin
 check_boundary import_private_data
 exit "$failed"
