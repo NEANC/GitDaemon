@@ -13,4 +13,8 @@ rc=0
 bash tests/test-ci-import.sh latest || rc=$?
 [[ $rc == 64 ]]
 grep -Fq 'record_test import bash tests/test-ci-import.sh "$id"' ci/verify.sh
-printf 'PASS 使用候选程序层执行断网回归和导入验证\n'
+rc=0
+bash tests/test-ci-restore.sh latest || rc=$?
+[[ $rc == 64 ]]
+grep -Fq 'record_test restore bash tests/test-ci-restore.sh "$id"' ci/verify.sh
+printf 'PASS 使用候选程序层执行断网回归、导入和异卷恢复验证\n'

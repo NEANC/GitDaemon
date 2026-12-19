@@ -44,6 +44,7 @@ docker image save -o "$work/imported.tar" git-daemon:product
 [[ $(carrier_archive_image_id "$work/imported.tar") == "$(<"$work/product.config")" ]] || exit 65
 printf 'runtime=%s config=%s\n' "$id" "$(<"$work/product.config")" > "$logs/imported.txt"
 record_test import bash tests/test-ci-import.sh "$id"
+record_test restore bash tests/test-ci-restore.sh "$id"
 record_test regression bash ci/regression.sh "$id"
 # 外层管理员仅准备本轮私有载体。宿主使用默认分支的受信任驱动，候选脚本仅在容器内执行。
 sudo useradd --create-home --shell /bin/bash gmtest
