@@ -27,7 +27,6 @@ MAPPING_ASSERT_RUN_ROOT='/var/lib/git-daemon'
 MAPPING_ASSERT_INSTALL_ROOT='/usr/local/lib/git-mirror'
 MAPPING_ASSERT_SYNC_ENTRY="$MAPPING_ASSERT_INSTALL_ROOT/git-mirror-sync.sh"
 MAPPING_ASSERT_SNAPSHOT_REL='hosts/github-hosts.snapshot'
-MAPPING_ASSERT_GITCONFIG_REL='fixture/gitconfig'
 MAPPING_ASSERT_DATA_ROLE='data'
 MAPPING_ASSERT_PRODUCT_ROLE='product'
 # invalid-map 负例使用的保留地址（原校验器必须拒绝，且不生成 resolve）。
@@ -458,12 +457,6 @@ mapping_scenario_calibrate() {
     return 0
 }
 
-# 测试 Git 信任配置内容：显式清空 http.proxy（不继承宿主/全局代理），只单独指定代理 CA。
-# 空值的键必须存在，否则 direct 场景会沿用外部 http.proxy 而绕过直连判定。
-mapping_scenario_gitconfig_content() {
-    printf '[http]\n\tproxy =\n\tproxySSLCAInfo = %s\n' "$MAPPING_CLIENT_PROXY_CA"
-}
-
 # 产品可观测就绪：轮询容器日志中的入口前台就绪标记；容器退出即失败。
 # 不把「容器在跑」当作业务可服务，也不依赖持久化 PID 或卷内残留状态。
 mapping_scenario_product_ready() {
@@ -493,7 +486,7 @@ mapping_scenario_release_probe() {
 # 释放顺序占位 probe(P) → READY 握手 → 从正式容器入口启动并等待可观测就绪。
 mapping_scenario_product_up() {
     local kind=${1:-} scenario=${2:-} dir=${3:-}
-    local ledger=${RESOURCE_LEDGER_DIR:-${IT_CONTROL_DIR:-$dir/control}/resources} data gitconfig snapshot_content name
+    local ledger=${RESOURCE_LEDGER_DIR:-${IT_CONTROL_DIR:-$dir/control}/resources} data snapshot_content name
     [[ -n $kind && -n $scenario && -n $dir ]] || return "$MAPPING_ASSERT_FIXTURE"
     [[ -n ${MAPPING_ASSERT_GENERATION:-} && ${MAPPING_ASSERT_CALIBRATED_GENERATION:-} == "$MAPPING_ASSERT_GENERATION" && ${MAPPING_ACK_GENERATION:-} == "$MAPPING_ASSERT_GENERATION" ]] || return "$MAPPING_ASSERT_FIXTURE"
     mapping_profile_load "$MAPPING_PROFILE" || return "$MAPPING_ASSERT_FIXTURE"
@@ -512,16 +505,13 @@ mapping_scenario_product_up() {
         mapping_scenario_data_write "$data" "$MAPPING_ASSERT_SNAPSHOT_REL" "$snapshot_content" "$MAPPING_PRODUCT_IMAGE" \
             || return "$MAPPING_ASSERT_FIXTURE"
     fi
-    gitconfig=$(mapping_scenario_gitconfig_content) || return "$MAPPING_ASSERT_FIXTURE"
-    mapping_scenario_data_write "$data" "$MAPPING_ASSERT_GITCONFIG_REL" "$gitconfig" "$MAPPING_PRODUCT_IMAGE" \
-        || return "$MAPPING_ASSERT_FIXTURE"
     name=$(mapping_scenario_product_container "$MAPPING_ASSERT_GENERATION")
     mapping_fixture_create "$scenario" "$MAPPING_ASSERT_PRODUCT_ROLE" -d --name "$name" \
         $MAPPING_SAFE_OPTIONS --network "$MP_NETWORK_NAME" --ip "$MP_P" --dns "$MP_D" --dns-search=. \
         -v "$data:$MAPPING_ASSERT_RUN_ROOT" -v "$(mapping_ca_volume):$MAPPING_CA_MOUNT:ro" \
         -e "RUN_ROOT=$MAPPING_ASSERT_RUN_ROOT" -e "INSTALL_ROOT=$MAPPING_ASSERT_INSTALL_ROOT" \
         -e "HOME=$MAPPING_ASSERT_RUN_ROOT/home" \
-        -e "GIT_CONFIG_GLOBAL=$MAPPING_ASSERT_RUN_ROOT/$MAPPING_ASSERT_GITCONFIG_REL" \
+        -e "GIT_PROXY_SSL_CAINFO=$MAPPING_CLIENT_PROXY_CA" \
         -e "GIT_SSL_CAINFO=$MAPPING_CLIENT_UPSTREAM_CA" -e GIT_SMART_HTTP=0 \
         -e ENABLE_HOSTS_UPDATE=yes -e ENABLE_CRON=no \
         -e "PROXY_URL=$(mapping_scenario_proxy_url "$kind")" \
@@ -553,7 +543,7 @@ mapping_scenario_sync_exec() {
     proxy_url=$(mapping_scenario_proxy_url "$kind") || return "$MAPPING_ASSERT_FIXTURE"
     mapping_fixture_docker exec -e "RUN_ROOT=$MAPPING_ASSERT_RUN_ROOT" \
         -e "GIT_SSL_CAINFO=$MAPPING_CLIENT_UPSTREAM_CA" \
-        -e "GIT_CONFIG_GLOBAL=$MAPPING_ASSERT_RUN_ROOT/$MAPPING_ASSERT_GITCONFIG_REL" \
+        -e "GIT_PROXY_SSL_CAINFO=$MAPPING_CLIENT_PROXY_CA" \
         -e GIT_SMART_HTTP=0 -e ENABLE_HOSTS_UPDATE=yes -e ENABLE_CRON=no \
         -e "PROXY_URL=$proxy_url" -e "REPOS=$MAPPING_UPSTREAM_OWNER/$MAPPING_UPSTREAM_REPO" \
         -e "HOME=$MAPPING_ASSERT_RUN_ROOT/home" \

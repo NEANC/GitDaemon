@@ -1233,18 +1233,16 @@ probe_release_uses_registered_id() {
     return "$failed"
 }
 
-# direct 传输必须显式清空 Git http.proxy（键存在且值为空），只单独指定代理 CA。
-direct_clears_git_proxy() {
-    local failed=0 cfg
-    cfg=$(mapping_scenario_gitconfig_content) || { printf 'gitconfig content failed\n'; return 1; }
-    printf '%s\n' "$cfg"
-    grep -qE '^[[:space:]]*proxy[[:space:]]*=[[:space:]]*$' <<< "$cfg" || { printf 'gitconfig does not clear http.proxy\n'; failed=1; }
-    grep -q 'proxySSLCAInfo = ' <<< "$cfg" || { printf 'gitconfig lost proxySSLCAInfo\n'; failed=1; }
-    # http.proxy 必须在 [http] 段内，且不得被 proxySSLCAInfo 误匹配。
-    awk 'BEGIN{s=0} /^\[http\]/{s=1;next} /^\[/{s=0} {if (s && $0 ~ /^[[:space:]]*proxy[[:space:]]*=/) found=1} END{exit found?0:1}' <<< "$cfg" \
-        || { printf 'cleared http.proxy not inside [http]\n'; failed=1; }
-    return "$failed"
-}
+# 直接检查产品生成的 Git 参数，映射直连必须同时清空通用与仓库专用代理。
+direct_clears_git_proxy() (
+    local -a GM_CREDENTIAL_ARGS=() GM_RESOLVE_ARGS=() GM_TRANSPORT_ARGS=()
+    local arg
+    transport_args mapping https://github.com/acme/demo.git || return 1
+    for arg in http.proxy= remote.origin.proxy= http.https://github.com/acme/demo.git.proxy=; do
+        printf '%s\n' "${GM_TRANSPORT_ARGS[@]}" | grep -Fxq "$arg" || return 1
+    done
+    return 0
+)
 
 # 产品就绪必须等可观测标记：仅 State.Running 不得判为就绪；容器退出即失败。
 product_ready_requires_marker() {
