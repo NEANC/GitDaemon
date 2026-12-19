@@ -331,6 +331,22 @@ docker compose up -d
 
 Dockerfile 基于固定 Alpine manifest 组装依赖，所有 `RUN` 前均设置 UID/GID `10001:10001`，最终镜像来自 `scratch`；当前基础摘要对应 `linux/amd64`，不要据此承诺多架构可用。精确部署可在部署配置中将完整 `image` 替换为已核实的 `ghcr.io/neanc/git-daemon@sha256:...`；不能直接把摘要填进只拼接标签的 `IMAGE_TAG`。
 
+### 自动构建与发布
+
+[构建工作流](.github/workflows/Docker-Image-CI.yml) 在托管的 `ubuntu-24.04` x64 运行器中检出精确提交，使用 RootlessKit 和 BuildKit 导出 `linux/amd64` 产品与独立 DNS 工具镜像。构建器必须具备用户命名空间、从属 UID/GID 映射和至少 5 GiB 可用空间。能力不足会终止构建。普通分支推送和定时任务不触发该流程。
+
+| 事件 | 发布标签 | 更新 `latest` |
+| --- | --- | --- |
+| 面向默认分支的 PR 打开、更新或重新打开 | `pr-编号-提交前7位`，仅限隔离验证 | 否 |
+| 非删除的 Git 标签推送 | 合法的原标签名 | 正式标签读回摘要一致后更新 |
+| 手动运行，含手动选择标签 | 实际提交前 7 位 | 否 |
+
+[验证与发布工作流](.github/workflows/Docker-PR-Publish.yml) 必须先进入仓库默认分支。管理员需配置 Actions、GHCR 包写入权限及 fork 审批策略。只有确认允许在一次性托管验证机上用管理员权限创建本轮用户、网络命名空间和私有 Docker 守护进程后，才将仓库变量 `GITDAEMON_ISOLATED_FULL` 设为 `enabled`。未启用或缺少必要权限时不发布。该设置不授权自托管机或局域网中转。
+
+验证器从 GitHub API 核对来源、作业、提交、当前 PR 或标签、产物 ID 和摘要。候选的构建工作流、`ci/`、`tests/`、`docker/`、Dockerfile、Compose 与构建过滤规则须与受信任版本一致。涉及这些文件的更新须先进入默认分支，之后重新触发完整验证。缺少唯一关联、PR 已关闭或标签已移动都会阻止发布。构建和验证证据保留 7 天，每个候选或工具归档限制为 160 MiB。
+
+仅发布作业具有 `packages: write`。它重新下载同一产物，复核身份和摘要后用 `regctl` 复制至 `ghcr.io/<小写所有者>/git-daemon`。同名标签只允许相同完整提交刷新，查询失败或短哈希冲突时禁止覆盖。正式标签成功而 `latest` 失败时，先核对两个远端摘要再重试。实际可用性以成功运行记录及 GHCR 读回摘要为准。
+
 ## 安全限制
 
 - 容器固定使用 `10001:10001`，禁止 root 运行。
