@@ -966,7 +966,7 @@ test_fetch_maintenance_remains_supervised() {
     awk '
         /"event":"child_start"/ { started++ }
         /"event":"child_exit"/ { finished++ }
-        /"event":"cmd_name".*"hierarchy":"fetch\/maintenance\/repack/ { repack++ }
+        /"event":"cmd_name".*"hierarchy":"fetch\/maintenance\/(gc\/)?repack"/ { repack++ }
         /"event":"exit"/ { exited++ }
         /"event":"start"/ { running++ }
         END { exit !(started > 0 && started == finished && running == exited && repack > 0) }
