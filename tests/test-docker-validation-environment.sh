@@ -56,6 +56,7 @@ setup_identity_boundaries() {
     validation_passwd_lookup() { printf 'gmtest:10001:10001\n'; }
     validation_proc_starttime() { printf '777\n'; }
     validation_proc_owner() { printf '10001\n'; }
+    # 清单属主使用约定身份，权限位仍取临时文件的真实值。
     validation_manifest_facts() { printf '0 %s\n' "$(stat -c '%a' -- "$1")"; }
     validation_manifest_safe_path() { [[ -f $1 ]]; }
 }
@@ -156,7 +157,6 @@ prepare_manifest() {
         printf 'tools_image_id\t%s\n' "$VALIDATION_TEST_TOOLS_ID"
         printf 'mapping_profile_sha256\t%s\n' "$VALIDATION_TEST_PROFILE_ID"
     } > "$manifest"
-    chown 0:0 "$manifest"
     chmod 644 "$manifest"
     printf '%s\n' "$manifest"
 }
@@ -185,7 +185,6 @@ prepare_schema2_manifest() {
         printf 'netns_device\t4\nnetns_inode\t4001\nmntns_device\t4\nmntns_inode\t4002\n'
         printf 'carrier_state_sha256\t%s\n' "$state_digest"
     } > "$manifest"
-    chown 0:0 "$manifest"
     chmod 644 "$manifest"
     printf '%s\n' "$manifest"
 }
@@ -194,7 +193,6 @@ prepare_schema2_manifest() {
 rewrite_key() {
     local source=$1 target=$2 key=$3 value=$4
     awk -F '\t' -v OFS='\t' -v key="$key" -v value="$value" '$1==key{$2=value} {print}' "$source" > "$target"
-    chown 0:0 "$target"
     chmod 644 "$target"
 }
 
@@ -210,7 +208,6 @@ case_load_accepts_frozen_manifest() {
     [[ $VE_RUN_ID == contract && $VE_DAEMON_ID == "$VALIDATION_TEST_DAEMON" ]] || { printf 'fields not filled\n'; return 1; }
     short=$scratch/short.tsv
     printf 'schema_version\t1\n' > "$short"
-    chown 0:0 "$short"
     chmod 644 "$short"
     rc=0
     validation_environment_load "$short" || rc=$?
@@ -323,10 +320,12 @@ case_reject_mutable_manifest() {
     install_effect_stubs "$scratch"
     manifest=$(prepare_manifest "$scratch") || return 1
     chmod 664 "$manifest"
+    # 清单属主使用约定身份，权限位仍取临时文件的真实值。
     validation_manifest_facts() { printf '0 664\n'; }
     validation_environment_load "$manifest" || rc=$?
     [[ $rc == 77 ]] || { printf 'writable rc=%s\n' "$rc"; return 1; }
     chmod 644 "$manifest"
+    # 清单属主使用约定身份，权限位仍取临时文件的真实值。
     validation_manifest_facts() { printf '0 644\n'; }
     ln -s "$manifest" "$scratch/linked.tsv"
     validation_manifest_safe_path() { [[ $1 != "$scratch/linked.tsv" && -f $1 ]]; }
@@ -469,23 +468,23 @@ case_schema2_requires_exact_30_keys() {
     while IFS=$'\t' read -r key _; do
         candidate=$scratch/missing.tsv
         awk -F '\t' -v key="$key" '$1 != key' "$manifest" > "$candidate"
-        chown 0:0 "$candidate"; chmod 644 "$candidate"
+        chmod 644 "$candidate"
         rc=0; validation_environment_load "$candidate" || rc=$?
         [[ $rc == 2 ]] || { printf 'missing %s rc=%s\n' "$key" "$rc"; return 1; }
     done < "$manifest"
     candidate=$scratch/duplicate.tsv
     cat "$manifest" > "$candidate"; head -n 1 "$manifest" >> "$candidate"
-    chown 0:0 "$candidate"; chmod 644 "$candidate"
+    chmod 644 "$candidate"
     rc=0; validation_environment_load "$candidate" || rc=$?
     [[ $rc == 2 ]] || return 1
     candidate=$scratch/unknown.tsv
     sed 's/^holder_pid\t/unknown_key\t/' "$manifest" > "$candidate"
-    chown 0:0 "$candidate"; chmod 644 "$candidate"
+    chmod 644 "$candidate"
     rc=0; validation_environment_load "$candidate" || rc=$?
     [[ $rc == 2 ]] || return 1
     candidate=$scratch/vm.tsv
     sed 's/^holder_pid\t/vm_uuid\t/' "$manifest" > "$candidate"
-    chown 0:0 "$candidate"; chmod 644 "$candidate"
+    chmod 644 "$candidate"
     rc=0; validation_environment_load "$candidate" || rc=$?
     [[ $rc == 2 ]] || return 1
     rm -rf "$scratch"
