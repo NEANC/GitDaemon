@@ -59,8 +59,10 @@ carrier_archive_config_sha256() { ( set -o pipefail; tar -xOf "$1" "$2" | sha256
 carrier_archive_image_id() {
     local config digest
     config=$(carrier_archive_manifest "$1" | python3 -c 'import json,sys; entries=json.load(sys.stdin); print(entries[0]["Config"] if isinstance(entries,list) and len(entries)==1 else "")') || return 1
-    [[ $config =~ ^[0-9a-f]{64}\.json$ ]] || return 1
+    # Docker 新版使用 OCI blob 路径，旧版使用摘要命名的 JSON 文件。
+    [[ $config =~ ^[0-9a-f]{64}\.json$ || $config =~ ^blobs/sha256/[0-9a-f]{64}$ ]] || return 1
     digest=$(carrier_archive_config_sha256 "$1" "$config") || return 1
+    config=${config##*/}
     [[ $digest == "${config%.json}" ]] || return 1
     printf 'sha256:%s\n' "${config%.json}"
 }
@@ -280,7 +282,7 @@ carrier_create() {
     read -r net_device net_inode mnt_device mnt_inode <<< "$namespace"
     data_root=$state_dir/docker-data; exec_root=$run_dir/docker-exec
     mkdir -p "$data_root" "$exec_root" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
-    printf '{"storage-driver":"vfs"}\n' > "$state_dir/daemon.json" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
+    printf '{"storage-driver":"vfs","features":{"containerd-snapshotter":false}}\n' > "$state_dir/daemon.json" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
     chmod 600 "$state_dir/daemon.json" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
     endpoint=unix://$run_dir/docker.sock; socket=$run_dir/docker.sock
     dockerd=$(carrier_start_dockerd "$holder" dockerd --config-file "$state_dir/daemon.json" --data-root "$data_root" --exec-root "$exec_root" --pidfile "$run_dir/dockerd.pid" --host "$endpoint" --containerd-namespace "gitdaemon-$CARRIER_RUN_ID" --containerd-plugins-namespace "gitdaemon-$CARRIER_RUN_ID-plugins") || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }

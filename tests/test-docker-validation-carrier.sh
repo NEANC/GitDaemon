@@ -147,7 +147,7 @@ case_create_imports_approved_archives_and_checks_ids() {
     grep -Fqx "docker --host unix://$scratch/run/contract/docker.sock image inspect --format {{.Id}} $TEST_IMAGE" "$scratch/mutations" || return 1
     grep -Fqx "docker --host unix://$scratch/run/contract/docker.sock image inspect --format {{.Id}} $TEST_TOOLS_IMAGE" "$scratch/mutations" || return 1
     [[ $(grep -c ' image inspect --format {{.Id}} sha256:' "$scratch/mutations") == 2 ]] || return 1
-    grep -Fqx '{"storage-driver":"vfs"}' "$state_dir/daemon.json" || return 1
+    grep -Fqx '{"storage-driver":"vfs","features":{"containerd-snapshotter":false}}' "$state_dir/daemon.json" || return 1
     rm -rf "$scratch"
 }
 
