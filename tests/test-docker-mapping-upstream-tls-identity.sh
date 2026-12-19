@@ -6,7 +6,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 MP_RUN_ID=mtest MP_P=140.82.112.10 MP_U=140.82.112.11 MP_NETWORK_NAME=gm-mtest-m-net
 MAPPING_UPSTREAM_HOST=github.com MAPPING_UPSTREAM_HEALTH=mapping-upstream-ok
-MAPPING_CLIENT_UPSTREAM_CA=/ca/upstream-ca.crt MAPPING_ACK_GENERATION=g1 MAPPING_GENERATION=g1
+MAPPING_CLIENT_PROXY_CA=/ca/proxy-ca.crt MAPPING_CLIENT_UPSTREAM_CA=/ca/upstream-ca.crt MAPPING_ACK_GENERATION=g1 MAPPING_GENERATION=g1
 IT_NETWORK_GUARD_READY=1
 peer_id=$(printf '%064x' 1)
 registered_peer_id=$peer_id
@@ -32,7 +32,11 @@ mapping_fixture_docker() {
                 *) return 99 ;;
             esac ;;
         image) [[ $2 == inspect && ${@: -1} == product ]] || return 99; printf '%s\n' "$test_image_id" ;;
-        exec) [[ $2 == "$registered_peer_id" ]] || return 99; printf '%s\n' "$MAPPING_UPSTREAM_HEALTH" ;;
+        exec) [[ $2 == "$registered_peer_id" ]] || return 99; case "$*" in
+                *'--cacert /ca/proxy-ca.crt'*) printf 'unable to get local issuer certificate\n' >&2; return 60 ;;
+                *'wrong.github.com'*) printf 'no alternative certificate subject name matches wrong.github.com\n' >&2; return 60 ;;
+            esac
+            printf '%s\n' "$MAPPING_UPSTREAM_HEALTH" ;;
         *) return 99 ;;
     esac
 }

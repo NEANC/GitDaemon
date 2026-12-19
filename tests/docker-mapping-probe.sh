@@ -329,21 +329,37 @@ mapping_probe_check_proxy_tls() {
     return 0
 }
 mapping_probe_upstream_tls_request() {
-    local peer=$1 evidence=$2 rc=0 response
-    [[ ! -e $evidence/upstream-tls.healthy.log && ! -L $evidence/upstream-tls.healthy.log && ! -e $evidence/upstream-tls.healthy.exit && ! -L $evidence/upstream-tls.healthy.exit ]] || return "$MAPPING_PROBE_FAILURE"
-    ( set -C; mapping_fixture_docker exec "$peer" curl --silent --show-error --fail \
-        --connect-timeout 2 --max-time 10 --noproxy '*' \
-        --resolve "$MAPPING_UPSTREAM_HOST:443:$MP_U" --cacert "$MAPPING_CLIENT_UPSTREAM_CA" \
-        "https://$MAPPING_UPSTREAM_HOST/health.txt" > "$evidence/upstream-tls.healthy.log" 2>&1 ) || rc=$?
-    ( set -C; printf '%s\n' "$rc" > "$evidence/upstream-tls.healthy.exit" ) || return "$MAPPING_PROBE_FAILURE"
-    (( rc == 0 )) || return "$MAPPING_PROBE_FAILURE"
-    response=$(cat "$evidence/upstream-tls.healthy.log") || return "$MAPPING_PROBE_FAILURE"
-    [[ $response == "$MAPPING_UPSTREAM_HEALTH" ]] || return "$MAPPING_PROBE_FAILURE"
+    local peer=$1 evidence=$2 phase host ca log status rc
+    # 逐请求更换信任根或校验名，固定连接同一 U，不改共享证书或客户端卷。
+    for phase in healthy ca san restored; do
+        # s_server 每次只接受一个连接，给它留出重新监听的时间。
+        sleep 0.15
+        host=$MAPPING_UPSTREAM_HOST ca=$MAPPING_CLIENT_UPSTREAM_CA
+        case $phase in
+            ca) ca=$MAPPING_CLIENT_PROXY_CA ;;
+            san) host=wrong.$host ;;
+        esac
+        log=$evidence/upstream-tls.$phase.log
+        status=$evidence/upstream-tls.$phase.exit
+        [[ ! -e $log && ! -L $log && ! -e $status && ! -L $status ]] || return 80
+        rc=0
+        ( set -C; mapping_fixture_docker exec "$peer" curl --silent --show-error --fail \
+            --connect-timeout 2 --max-time 10 --noproxy '*' \
+            --resolve "$host:443:$MP_U" --cacert "$ca" \
+            "https://$host/health.txt" > "$log" 2>&1 ) || rc=$?
+        ( set -C; printf '%s\n' "$rc" > "$status" ) || return 80
+        [[ -s $log ]] || return 80
+        case $phase in
+            healthy|restored) [[ $rc == 0 && $(cat "$log") == "$MAPPING_UPSTREAM_HEALTH" ]] || return 80 ;;
+            ca) [[ $rc == 60 ]] && grep -Eiq 'unable to get local issuer certificate|SSL certificate problem: .*issuer|unable to verify the first certificate|self.signed certificate' "$log" || return 1 ;;
+            san) [[ $rc == 60 ]] && grep -Fiq "$host" "$log" && grep -Eiq 'subject name|subject alternative|subjectAltName|hostname mismatch' "$log" || return 1 ;;
+        esac
+    done
 }
 mapping_probe_check_upstream_tls() {
     local evidence=${4:-} peer id ledger entry seq scenario role hash digest run network_id image_id attachment
     [[ -d $evidence && ! -L $evidence && -n ${MP_P:-} && -n ${MP_U:-} && -n ${MAPPING_UPSTREAM_HOST:-} && -n ${MAPPING_CLIENT_UPSTREAM_CA:-} ]] || return "$MAPPING_PROBE_FAILURE"
-    [[ ${MAPPING_ACK_GENERATION:-} == "${MAPPING_GENERATION:-${MAPPING_ASSERT_GENERATION:-}}" ]] || return "$MAPPING_PROBE_FAILURE"
+    [[ ${IT_NETWORK_GUARD_READY:-} == 1 && -n ${MAPPING_ACK_GENERATION:-} && ${MAPPING_ACK_GENERATION:-} == "${MAPPING_GENERATION:-${MAPPING_ASSERT_GENERATION:-}}" ]] || return "$MAPPING_PROBE_FAILURE"
     local MAPPING_ASSERT_GENERATION=${MAPPING_GENERATION:-${MAPPING_ASSERT_GENERATION:-}}
     mapping_fixture_state_load || return "$MAPPING_PROBE_FAILURE"
     [[ ${MPF_RUN_ID:-} == "${MP_RUN_ID:-}" && $MPF_SCENARIO == mapping-probe && $MPF_PRODUCT_IMAGE == "$2" && $MPF_TOOLS_IMAGE == "$3" ]] || return "$MAPPING_PROBE_FAILURE"
@@ -363,7 +379,7 @@ mapping_probe_check_upstream_tls() {
     [[ $image_id =~ ^sha256:[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
     attachment=$(mapping_fixture_docker inspect -f '{{.HostConfig.NetworkMode}}|{{.State.Running}}|{{.Image}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").NetworkID}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").IPAddress}}|{{index .Config.Labels "gitdaemon.run"}}|{{index .Config.Labels "gitdaemon.scenario"}}|{{index .Config.Labels "gitdaemon.role"}}' "$id") || return "$MAPPING_PROBE_FAILURE"
     [[ $attachment == "$MP_NETWORK_NAME|true|$image_id|$network_id|$MP_P|$MP_RUN_ID|mapping-probe|probe" ]] || return "$MAPPING_PROBE_FAILURE"
-    mapping_probe_upstream_tls_request "$id" "$evidence" || return "$MAPPING_PROBE_FAILURE"
+    mapping_probe_upstream_tls_request "$id" "$evidence"
 }
 mapping_probe_check_connect_dial() { return "$MAPPING_PROBE_FAILURE"; }
 mapping_probe_check_git_resolve() { return "$MAPPING_PROBE_FAILURE"; }
