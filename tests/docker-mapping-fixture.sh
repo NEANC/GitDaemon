@@ -1639,21 +1639,26 @@ mapping_dns_set() {
 # 上游服务脚本：逐连接接受一次并记录 requests.log，供 U:443 实际连接计数取证。
 # 请求日志与 serve.log 落在独立可写证据卷（MAPPING_EVIDENCE_ROOT），证书私钥仍留在只读资产卷；
 # 只读文件系统上的写重定向会失败并使循环空转，因此两者必须分开挂载。
-# 以 -naccept 1 循环使每次接受的连接恰好落一行证据，不依赖外部递归。
+# 保持监听以接收 Git 连续对象请求，按 TLS ClientHello 记录握手（含校验失败）。
 mapping_upstream_serve_script() {
     cat <<'MAPPING_SERVE'
+#!/bin/sh
 set -u
 R=${MAPPING_ASSET_ROOT:?}
 E=${MAPPING_EVIDENCE_ROOT:?}
 mkdir -p "$E" || exit 1
 cd "$R/upstream/web" || exit 1
 if test ! -f "$E/requests.log"; then : > "$E/requests.log" || exit 1; fi
-while :; do
-    openssl s_server -quiet -naccept 1 -accept 443 \
-        -cert "$R/upstream/tls/srv.crt" -key "$R/upstream/tls/srv.key" -WWW \
-        >"$E/serve.log" 2>&1 || exit 80
-    printf '%s\n' connection >> "$E/requests.log" || exit 80
-done
+test -p "$E/handshakes" || mkfifo "$E/handshakes" || exit 80
+while IFS= read -r line; do
+    case "$line" in
+        "<<< "*", ClientHello") printf '%s\n' connection >> "$E/requests.log" || exit 80 ;;
+    esac
+done < "$E/handshakes" &
+openssl s_server -4 -quiet -accept 443 -msg -msgfile "$E/handshakes" \
+    -cert "$R/upstream/tls/srv.crt" -key "$R/upstream/tls/srv.key" -WWW \
+    >"$E/serve.log" 2>&1
+exit 80
 MAPPING_SERVE
 }
 
@@ -1793,7 +1798,7 @@ mapping_fixture_start() {
         --sysctl "net.ipv4.ip_unprivileged_port_start=$MAPPING_UPSTREAM_PORT" \
         -v "$(mapping_assets_volume):$root:ro" \
         -v "$(mapping_evidence_volume):$MAPPING_EVIDENCE_MOUNT" \
-        -e "MAPPING_EVIDENCE_ROOT=$MAPPING_EVIDENCE_MOUNT" \
+        -e "MAPPING_EVIDENCE_ROOT=$MAPPING_EVIDENCE_MOUNT" -e "MAPPING_ASSET_ROOT=$root" \
         --entrypoint /bin/sh "$tools_image" \
         -c "exec $root/upstream/serve.sh" \
         >/dev/null || return "$MAPPING_FAILURE"
