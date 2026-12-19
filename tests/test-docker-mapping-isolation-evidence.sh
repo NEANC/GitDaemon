@@ -81,7 +81,7 @@ isolation_produces_and_consumes_five_bound_cases() (
         else
             output='connection refused'; status=7
             [[ $1 != host-input ]] || port=49383
-            mapping_probe_record "$2/negative/command.tsv" g1 net-one "$1" "$count" "$status" "$output" exec gm-mtest-witness sh -c "printf '%s' '$token' | busybox nc -w 2 '$dest' '$port'"
+            mapping_probe_record "$2/negative/command.tsv" g1 net-one "$1" "$count" "$status" "$output" exec gm-mtest-witness sh -c "printf '%s' '$token' | busybox nc -w 2 '$dest' '$port' | { IFS= read -r -n 1 byte || { echo 'echo timed out' >&2; exit 1; }; printf '%s' \"\$byte\"; }"
         fi
         printf '%s\n' "$output"
     }

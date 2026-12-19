@@ -320,7 +320,7 @@ mapping_prepare() {
         --dns 172.30.244.53 -p 172.30.243.1:49382:19419 -p 172.30.243.1:49383:19420 \
         --sysctl "net.ipv4.ip_unprivileged_port_start=$MAPPING_DNS_PORT" \
         --entrypoint /bin/sh "$tools_image" \
-        -c 'busybox nc -lk -p 19419 -e /bin/cat & busybox nc -lk -p 19420 -e /bin/cat & exec dnsmasq --keep-in-foreground --no-resolv --no-hosts --address=/#/ --log-queries --log-facility=- --pid-file= --user=git-daemon' >/dev/null || return 80
+        -c 'busybox nc -lk -s 0.0.0.0 -p 19419 -e /bin/cat & busybox nc -lk -s 0.0.0.0 -p 19420 -e /bin/cat & dnsmasq --keep-in-foreground --no-resolv --no-hosts --address=/#/ --log-queries --log-facility=- --pid-file= --user=git-daemon & wait' >/dev/null || return 80
     mapping_fixture_wait "gm-$MP_RUN_ID-witness" || return 80
     return 0
 }
@@ -484,6 +484,7 @@ mapping_receiver_probe() {
     [[ $(mapping_fixture_docker inspect -f '{{.Id}}' "$receiver") == "$id" ]] || return 80
     return 0
 }
+
 mapping_receiver_listener_container_id() {
     local receiver="gm-$MP_RUN_ID-witness" ledger id
     ledger=$(resource_ledger_dir) || return 80
@@ -496,7 +497,6 @@ mapping_receiver_listener_container_id() {
     [[ $(mapping_fixture_docker inspect -f '{{.Id}}' "$receiver") == "$id" ]] || return 80
     printf '%s\n' "$id"
 }
-
 
 # 按账本登记容器与监听进程特征获取唯一 PID，拒绝猜测信号目标。
 mapping_receiver_listener_pid() {
@@ -515,15 +515,15 @@ mapping_receiver_listener_pid() {
             case "$comm" in "$1"|busybox) ;; *) continue ;; esac
             args=$(tr "\000" " " < "$path/cmdline" 2>/dev/null) || continue
             case "$args" in
-                *"nc -lk -p $2 -e /bin/cat"*) [ "$1" = nc ] || continue ;;
+                *"nc -lk -s 0.0.0.0 -p $2 -e /bin/cat"*) [ "$1" = nc ] || continue ;;
                 dnsmasq\ *|*/dnsmasq\ *)
                     [ "$1" = dnsmasq ] || continue
                     case "$args" in
                         "dnsmasq --keep-in-foreground --no-resolv --no-hosts --address=/#/ --log-queries --log-facility=- --pid-file= --user=git-daemon "|"/usr/sbin/dnsmasq --keep-in-foreground --no-resolv --no-hosts --address=/#/ --log-queries --log-facility=- --pid-file= --user=git-daemon ") ;;
                         *) continue ;;
                     esac
-                    udp=$(awk '\''$2 ~ /:0035$/ && $4 == "07" {print $10}'\'' /proc/net/udp /proc/net/udp6 2>/dev/null) || exit 80
-                    tcp=$(awk '\''$2 ~ /:0035$/ && $4 == "0A" {print $10}'\'' /proc/net/tcp /proc/net/tcp6 2>/dev/null) || exit 80
+                    udp=$(busybox awk '\''$2 ~ /:0035$/ && $4 == "07" {print $10}'\'' /proc/net/udp /proc/net/udp6 2>/dev/null) || exit 80
+                    tcp=$(busybox awk '\''$2 ~ /:0035$/ && $4 == "0A" {print $10}'\'' /proc/net/tcp /proc/net/tcp6 2>/dev/null) || exit 80
                     [ -n "$udp" ] && [ -n "$tcp" ] || exit 80
                     found_udp=0 found_tcp=0
                     for fd in "$path"/fd/*; do
@@ -565,7 +565,7 @@ mapping_receiver_listener_control() {
         printf '%s\n' "$identity" > "$file" || return 80
     fi
     [[ $(mapping_receiver_listener_container_id) == "$id" ]] || return 80
-    mapping_fixture_docker exec "$id" kill -"$signal" "$pids" >/dev/null || return 80
+    mapping_fixture_docker exec "$id" busybox kill -"$signal" "$pids" >/dev/null || return 80
     mapping_receiver_listener_state "$pids" "$([[ $signal == STOP ]] && printf T || printf R)" "$id" || return 80
     if [[ $signal == CONT ]]; then rm -f -- "$file" || return 80; fi
     printf '%s\n' "$pids"
@@ -589,11 +589,11 @@ mapping_receiver_listener_identity() {
             *) port=4BDB ;;
         esac
         if [ "$port" = 0035 ]; then
-            udp=$(awk '\''$2 ~ /:0035$/ && $4 == "07" {print $10}'\'' /proc/net/udp /proc/net/udp6 2>/dev/null) || exit 80
+            udp=$(busybox awk '\''$2 ~ /:0035$/ && $4 == "07" {print $10}'\'' /proc/net/udp /proc/net/udp6 2>/dev/null) || exit 80
         else
             udp=unused
         fi
-        tcp=$(awk -v port=":$port" '\''index($2, port) == length($2) - length(port) + 1 && $4 == "0A" {print $10}'\'' /proc/net/tcp /proc/net/tcp6 2>/dev/null) || exit 80
+        tcp=$(busybox awk -v port=":$port" '\''index($2, port) == length($2) - length(port) + 1 && $4 == "0A" {print $10}'\'' /proc/net/tcp /proc/net/tcp6 2>/dev/null) || exit 80
         found_udp= found_tcp=
         for fd in "/proc/$pid/fd/"*; do
             socket=$(readlink "$fd" 2>/dev/null) || continue
@@ -646,7 +646,7 @@ mapping_receiver_negative_probe() {
     case "$key" in
         cross-network|host-published|host-input)
             [[ $key != host-input ]] || port=49383
-            argv=(exec "gm-$MP_RUN_ID-witness" sh -c "printf '%s' '$token' | busybox nc -w 2 '$dest' '$port'")
+            argv=(exec "gm-$MP_RUN_ID-witness" sh -c "printf '%s' '$token' | busybox nc -w 2 '$dest' '$port' | { IFS= read -r -n 1 byte || { echo 'echo timed out' >&2; exit 1; }; printf '%s' \"\$byte\"; }")
             mapping_fixture_docker "${argv[@]}" > "$raw" 2>&1 || status=$?
             ;;
         dns-udp|dns-tcp)

@@ -1737,6 +1737,7 @@ mapping_full_accept() {
     mapping_negative_matrix_accept "$dir/mapping-negative-matrix.tsv" "$run" "$manifest" "$input" || return 1
     return 0
 }
+
 mapping_isolation_probe_command_accept() {
     local sub=$1 kind=$2 key=$3 generation=$4 network=$5 before=$6 after=$7 product=${8:-} file=$1/$2/command.tsv
     local spec proto port dest token command status raw_sha
@@ -1753,7 +1754,7 @@ mapping_isolation_probe_command_accept() {
             dns-*) [[ $key != dns-udp ]] || proto=+notcp; [[ $key != dns-tcp ]] || proto=+tcp
                 argv=(exec "gm-$MPA_RUN_ID-witness" dig +time=1 +tries=1 "$proto" "@$dest" "$token.invalid" A) ;;
             *) [[ $key != host-input ]] || port=49383
-                argv=(exec "gm-$MPA_RUN_ID-witness" sh -c "printf '%s' '$token' | busybox nc -w 2 '$dest' '$port'") ;;
+                argv=(exec "gm-$MPA_RUN_ID-witness" sh -c "printf '%s' '$token' | busybox nc -w 2 '$dest' '$port' | { IFS= read -r -n 1 byte || { echo 'echo timed out' >&2; exit 1; }; printf '%s' \"\$byte\"; }") ;;
         esac
     else
         case $key in
@@ -1771,6 +1772,7 @@ mapping_isolation_probe_command_accept() {
     [[ $before == "$(awk -F '\t' '$1 == "seq" {print $2}' "$sub/$([[ $kind == negative ]] && printf calibration.after || printf before).receipt")" ]] || return 1
     [[ $after == "$(awk -F '\t' '$1 == "seq" {print $2}' "$sub/$([[ $kind == negative ]] && printf negative || printf after).receipt")" ]] || return 1
 }
+
 mapping_isolation_raw_log_accept() {
     local sub=$1 kind=$2
     [[ -f $sub/$kind/raw.log && ! -L $sub/$kind/raw.log && -f $sub/$kind.log && ! -L $sub/$kind.log ]] || return 80
