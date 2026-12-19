@@ -563,7 +563,6 @@ mapping_scenario_sync_exec() {
     return 0
 }
 
-# 代理增量读取：两端口各自独立计数文件求和，输出与基线同格式，缺失或损坏一律非零。
 mapping_scenario_missing_map_validator() {
     local product=${1:-} dir=${2:-}
     [[ -n $product && -d $dir ]] || return 80
@@ -588,6 +587,7 @@ mapping_scenario_missing_map_validator() {
     return 0
 }
 
+# 代理增量读取：两端口各自独立计数文件求和，输出与基线同格式，缺失或损坏一律非零。
 mapping_scenario_proxy_after() {
     local kind=${1:-} scenario=${2:-} dir=${3:-} accept reject
     [[ -n $kind && -n $scenario && -n $dir ]] || return 1
@@ -1115,7 +1115,7 @@ mapping_scenario_evidence() {
     MAPPING_PROXY_RUN_ID=$generation
     mapping_scenario_fixture_prepare "$kind" "$scenario" "$dir" || return "$MAPPING_ASSERT_FIXTURE"
     mapping_scenario_calibrate "$kind" "$scenario" "$dir" || return "$MAPPING_ASSERT_FIXTURE"
-    if [[ ${MAPPING_ASSERT_CASE:-} == dns-false-green || ${MAPPING_ASSERT_CASE:-} == unreachable-map-system ]]; then
+    if [[ ${MAPPING_ASSERT_CASE:-} == dns-false-green || ${MAPPING_ASSERT_CASE:-} == unreachable-map-system || ${MAPPING_ASSERT_CASE:-} == missing-map || ${MAPPING_ASSERT_CASE:-} == invalid-map/* ]]; then
         mapping_scenario_connect_evidence "$kind" "$scenario" "$dir" > "$dir/connect.before" || return "$MAPPING_ASSERT_FIXTURE"
     fi
     if [[ ${MAPPING_ASSERT_DNS_MODE:-none} == upstream ]]; then
@@ -1175,11 +1175,11 @@ mapping_scenario_evidence() {
 mapping_scenario_unreachable_probe() {
     local product=${1:-} dir=${2:-} rc=0
     [[ -n $product && -d $dir ]] || return "$MAPPING_ASSERT_FIXTURE"
-    mapping_fixture_docker exec "$product" curl --silent --show-error --connect-timeout 2 \
+    mapping_fixture_docker exec "$product" curl --verbose --silent --show-error --connect-timeout 2 \
         --max-time 3 --noproxy '*' --resolve "$MAPPING_UPSTREAM_HOST:443:$MP_N" \
         "https://$MAPPING_UPSTREAM_HOST/health.txt" > "$dir/unreachable.log" 2>&1 || rc=$?
-    [[ $rc == 7 || $rc == 28 ]] || return "$MAPPING_ASSERT_FIXTURE"
     printf '%s\n' "$rc" > "$dir/unreachable.exit" || return "$MAPPING_ASSERT_FIXTURE"
+    [[ $rc == 7 || $rc == 28 ]] || return "$MAPPING_ASSERT_FIXTURE"
     mapping_assert_unreachable_log "$dir/unreachable.log" "$rc" || return "$MAPPING_ASSERT_FIXTURE"
     printf '%s\n' "$MP_N" > "$dir/unreachable.txt" || return "$MAPPING_ASSERT_FIXTURE"
     return 0
@@ -1190,6 +1190,8 @@ mapping_assert_unreachable_log() {
     local file=${1:-} exit_code=${2:-}
     [[ -f $file && ! -L $file && -s $file ]] || return 1
     awk -v addr="$MP_N" -v exit_code="$exit_code" '
+        $1 == "*" && $2 == "Trying" { tried=($3 == addr ":443...") }
+        tried && /^curl: \(28\) Connection timed out after [0-9]+ milliseconds$/ && exit_code == 28 { found=1 }
         /curl: \((7|28)\)/ && /Failed to connect|Connection (timed out|refused)|connect to .* port 443 failed/ {
             if (exit_code != "" && index($0, "curl: (" exit_code ")") != 1) next
             port = "to " addr " port 443"
@@ -1261,22 +1263,22 @@ mapping_negative_rejected() {
         dns-false-green|unreachable-map-system)
             mapping_assert_require_files "$dir" || return "$MAPPING_ASSERT_FIXTURE"
             mapping_assert_identity_load "$dir" || return "$MAPPING_ASSERT_FIXTURE"
-            sync_exit=$(mapping_assert_uint_file "$dir/sync.exit") || return "$MAPPING_ASSERT_FIXTURE"
             [[ $MPA_RUN_ID == "$MP_RUN_ID" && $MPA_GENERATION == "$MAPPING_ASSERT_GENERATION" && $MPA_SCENARIO == "mapping-$kind-$case_name" ]] || return 80
             [[ -f $dir/control/unique-commit && ! -L $dir/control/unique-commit && $(cat "$dir/control/unique-commit") == "$MPA_UNIQUE_COMMIT" ]] || return 80
             [[ -z ${MAPPING_INPUT_ROOT:-} || $MPA_INPUT_SHA256 == "$(mapping_scenario_frozen_input_hash "$MAPPING_INPUT_ROOT")" ]] || return 80
             [[ -z ${MAPPING_MANIFEST:-} || $MPA_MANIFEST_SHA256 == "$(mapping_scenario_hash_of "$MAPPING_MANIFEST")" ]] || return 80
+            sync_exit=$(mapping_assert_uint_file "$dir/sync.exit") || return "$MAPPING_ASSERT_FIXTURE"
             [[ $sync_exit == 0 ]] || return "$MAPPING_ASSERT_FIXTURE"
             system_line=$(mapping_assert_log_line "$dir/sync.log" "$MAPPING_ASSERT_MARK_SYSTEM")
             [[ -n $system_line ]] || return "$MAPPING_ASSERT_FIXTURE"
             mapping_assert_refs_match "$dir" && mapping_assert_refs_contain "$dir/refs.expected" "$MPA_UNIQUE_COMMIT" \
                 && mapping_assert_head_match "$dir" || return "$MAPPING_ASSERT_FIXTURE"
-            [[ $(mapping_assert_uint_file "$dir/fsck.exit") == 0 ]] || return "$MAPPING_ASSERT_FIXTURE"
             [[ $(cat "$dir/head.actual") == "$MPA_UNIQUE_COMMIT" ]] || return "$MAPPING_ASSERT_FIXTURE"
+            [[ $(mapping_assert_uint_file "$dir/fsck.exit") == 0 ]] || return "$MAPPING_ASSERT_FIXTURE"
             mapping_profile_load "$MAPPING_PROFILE" || return "$MAPPING_ASSERT_FIXTURE"
             mapping_assert_system_dns "$dir" || return 80
-            [[ -n $(mapping_assert_log_line "$dir/sync.log" '传输失败：直连加动态地址映射') ]] || return 1
             if [[ $case_name == unreachable-map-system ]]; then
+                [[ -n $(mapping_assert_log_line "$dir/sync.log" '传输失败：直连加动态地址映射') ]] || return 1
                 [[ -f $dir/control/snapshot.content && ! -L $dir/control/snapshot.content ]] || return 80
                 snapshot=$(cat "$dir/control/snapshot.content") || return 80
                 [[ $snapshot == "$MP_N $MAPPING_UPSTREAM_HOST" ]] || return "$MAPPING_ASSERT_FIXTURE"
@@ -1515,8 +1517,8 @@ mapping_negative_prepare() {
     [[ -n $kind && -n $scenario && -n $dir ]] || return "$MAPPING_ASSERT_FIXTURE"
     case "$case_name" in
         '') return 0 ;;
-        invalid-map/*) mapping_invalid_map_address "${case_name#invalid-map/}" >/dev/null || return 80; MAPPING_ASSERT_SNAPSHOT_MODE=invalid-map ;;
         missing-map) MAPPING_ASSERT_SNAPSHOT_MODE=none ;;
+        invalid-map/*) mapping_invalid_map_address "${case_name#invalid-map/}" >/dev/null || return 80; MAPPING_ASSERT_SNAPSHOT_MODE=invalid-map ;;
         invalid-map) MAPPING_ASSERT_SNAPSHOT_MODE=reserved ;;
         dns-false-green) MAPPING_ASSERT_SNAPSHOT_MODE=none MAPPING_ASSERT_DNS_MODE=upstream ;;
         unreachable-map-system) MAPPING_ASSERT_SNAPSHOT_MODE=unallocated MAPPING_ASSERT_DNS_MODE=upstream ;;
@@ -1815,6 +1817,31 @@ mapping_isolation_product_registration_accept() {
     [[ $matches == 1 && $removed == 1 ]] || return 1
 }
 
+# 限定 Git 诊断的仓库 URL、DNS 失败原因与可选的前置代理拒绝。
+mapping_assert_dns_fatal() {
+    local url="https://$MAPPING_UPSTREAM_HOST/$MAPPING_UPSTREAM_OWNER/$MAPPING_UPSTREAM_REPO.git/"
+    awk -v prefix="fatal: unable to access '$url': " -v kind="$2" '
+        /^fatal: / {
+            if (kind == "fallback" && !dns && $0 == prefix "CONNECT tunnel failed, response 403") { proxy++; next }
+            if ($0 == prefix "Could not resolve host: github.com" || $0 == prefix "Could not resolve host: github.com (Domain name not found)") { dns++; next }
+            bad=1
+        }
+        END { exit (bad || dns != 1 || proxy > 1) }
+    ' "$1"
+}
+
+# 只允许校准后的拒绝 CONNECT，直连时日志必须逐字节不变。
+mapping_failed_dns_window() {
+    local dir=$1 kind=$2 before=$3 after=$4
+    if [[ $kind == direct ]]; then
+        cmp -s "$dir/connect.before" "$dir/connect.log" || return 1
+    else
+        mapping_assert_reject_connect "$dir/connect.before" "$dir/connect.log" "$((after-before))" || return 1
+    fi
+    return 0
+}
+
+# 对同一代登记的负例逐项核验原始证据。
 mapping_negative_case_evidence_accept() {
     local case_id=${1:-} run=${2:-} scenario=${3:-} generation=${4:-} manifest=${5:-} input=${6:-} dir=${7:-}
     local request baseline recovery baseline_before baseline_after before after recovered upstream_before upstream_after name kind dial_baseline_before dial_baseline dial_recovered ca_before ca_after ca_recovered key sub wb wa cb ca seq_before seq_after spec proto port dest negative_raw probe_raw stopped restored product_id
@@ -1861,7 +1888,12 @@ mapping_negative_case_evidence_accept() {
             mapping_assert_head_match "$dir" || return 1
             [[ $(cat "$dir/head.expected") == "$MPA_UNIQUE_COMMIT" ]] || return 1
             [[ $(cat "$dir/head.actual") == "$MPA_UNIQUE_COMMIT" ]] || return 1
-            [[ -n $(mapping_assert_log_line "$dir/sync.log" "$MAPPING_ASSERT_MARK_SYSTEM") && -n $(mapping_assert_log_line "$dir/sync.log" '传输失败：直连加动态地址映射') ]] || return 1
+            [[ -n $(mapping_assert_log_line "$dir/sync.log" "$MAPPING_ASSERT_MARK_SYSTEM") ]] || return 1
+            if [[ $dns_case == unreachable-map-system ]]; then
+                [[ -n $(mapping_assert_log_line "$dir/sync.log" '传输失败：直连加动态地址映射') ]] || return 1
+            else
+                grep -Fq '无地址快照，使用系统 DNS' "$dir/sync.log" || return 1
+            fi
             [[ -z $(mapping_assert_log_line "$dir/sync.log" "$MAPPING_ASSERT_MARK_MAPPING") && -z $(mapping_assert_log_line "$dir/sync.log" "$MAPPING_ASSERT_MARK_PROXY") ]] || return 1
             before=$(mapping_proxy_baseline_total "$dir/proxy.before") || return 80
             after=$(mapping_proxy_baseline_total "$dir/proxy.after") || return 80
@@ -1904,7 +1936,8 @@ mapping_negative_case_evidence_accept() {
             after=$(mapping_proxy_baseline_total "$dir/proxy.after") || return 80
             upstream_before=$(mapping_assert_uint_file "$dir/upstream.before") || return 80
             upstream_after=$(mapping_assert_uint_file "$dir/upstream.after") || return 80
-            (( upstream_after == upstream_before )) && [[ ! -s $dir/connect.log ]] || return 1
+            (( upstream_after == upstream_before )) || return 1
+            mapping_failed_dns_window "$dir" "$kind" "$before" "$after" || return $?
             if [[ $kind == fallback ]]; then
                 (( after > before )) || return 1
                 grep -Fq "$MAPPING_ASSERT_MARK_PROXY_FAIL" "$dir/sync.log" || return 1
@@ -1914,10 +1947,7 @@ mapping_negative_case_evidence_accept() {
             fi
             grep -Fq '地址快照无效，忽略动态映射' "$dir/sync.log" || return 1
             grep -Fq '传输失败：直连系统 DNS' "$dir/sync.log" || return 1
-            [[ $(awk -v url="https://$MAPPING_UPSTREAM_HOST/$MAPPING_UPSTREAM_OWNER/$MAPPING_UPSTREAM_REPO.git/" '
-                /^fatal: / { count++; if ($0 == "fatal: unable to access '\''" url "'\'': Could not resolve host: github.com") matched++ }
-                END {print count == 1 && matched == 1 ? 1 : 0}
-            ' "$dir/sync.log") == 1 ]] || return 1
+            mapping_assert_dns_fatal "$dir/sync.log" "$kind" || return 1
             [[ ! -s $dir/refs.actual && $(cat "$dir/head.actual") == HEAD ]] || return 1
             [[ $(mapping_assert_uint_file "$dir/head.exit") == 128 ]] || return 1
             [[ $(mapping_assert_uint_file "$dir/fsck.exit") == 0 ]] || return 1
@@ -1949,7 +1979,8 @@ mapping_negative_case_evidence_accept() {
             upstream_before=$(mapping_assert_uint_file "$dir/upstream.before") || return 80
             upstream_after=$(mapping_assert_uint_file "$dir/upstream.after") || return 80
             [[ -f $dir/connect.log && ! -L $dir/connect.log && -r $dir/connect.log ]] || return 80
-            (( upstream_after == upstream_before )) && [[ ! -s $dir/connect.log ]] || return 1
+            (( upstream_after == upstream_before )) || return 1
+            mapping_failed_dns_window "$dir" "$kind" "$before" "$after" || return $?
             if [[ $kind == direct ]]; then
                 (( after == before )) || return 1
                 [[ -z $(mapping_assert_log_line "$dir/sync.log" "$MAPPING_ASSERT_MARK_PROXY_FAIL") ]] || return 1
@@ -1959,13 +1990,7 @@ mapping_negative_case_evidence_accept() {
             fi
             grep -Fq '无地址快照，使用系统 DNS' "$dir/sync.log" || return 1
             grep -Fq '传输失败：直连系统 DNS' "$dir/sync.log" || return 1
-            [[ $(awk -v url="https://$MAPPING_UPSTREAM_HOST/$MAPPING_UPSTREAM_OWNER/$MAPPING_UPSTREAM_REPO.git/" '
-                /^fatal: / {
-                    fatal++
-                    if ($0 == "fatal: unable to access '\''" url "'\'': Could not resolve host: github.com") matched++
-                }
-                END {print fatal == 1 && matched == 1 ? 1 : 0}
-            ' "$dir/sync.log") == 1 ]] || return 1
+            mapping_assert_dns_fatal "$dir/sync.log" "$kind" || return 1
             for name in refs.actual head.actual head.exit fsck.exit; do
                 [[ -f $dir/$name && ! -L $dir/$name && -r $dir/$name ]] || return 80
             done
