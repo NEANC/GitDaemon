@@ -18,13 +18,15 @@ class RegistryTests(unittest.TestCase):
         for status, code in [(401, "UNAUTHORIZED"), (403, "DENIED"), (500, "UNKNOWN"),
                              (404, "OTHER"), (404, "MANIFEST_UNKNOWN"), (404, "NAME_UNKNOWN")]:
             body = ('{"errors":[{"code":"' + code + '"}]}').encode()
-            error = HTTPError("https://ghcr.io/", status, "", {}, io.BytesIO(body))
+            stream = io.BytesIO(body)
+            error = HTTPError("https://ghcr.io/", status, "", {}, stream)
             with self.subTest(status=status, code=code), patch.object(registry, "request", side_effect=error):
                 if status == 404 and code in ("MANIFEST_UNKNOWN", "NAME_UNKNOWN"):
                     self.assertIsNone(registry.lookup("neanc/git-daemon", "v1", "auth", None))
                 else:
                     with self.assertRaises(HTTPError):
                         registry.lookup("neanc/git-daemon", "v1", "auth", None)
+                self.assertTrue(stream.closed)
 
     def test_existing(self):
         """旧镜像按查询得到的 manifest 摘要读取，缺少提交信息时拒绝覆盖。"""

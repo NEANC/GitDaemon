@@ -39,10 +39,11 @@ def lookup(image, tag, auth, inspect):
     try:
         manifest = request(f"v2/{image}/manifests/{tag}", auth)
     except HTTPError as exc:
-        if exc.code == 404:
-            errors = json.loads(exc.read(65536))["errors"]
-            if len(errors) == 1 and errors[0]["code"] in ("MANIFEST_UNKNOWN", "NAME_UNKNOWN"):
-                return None
+        with exc:
+            if exc.code == 404:
+                errors = json.loads(exc.read(65536))["errors"]
+                if len(errors) == 1 and errors[0]["code"] in ("MANIFEST_UNKNOWN", "NAME_UNKNOWN"):
+                    return None
         raise
     config = inspect(f"ghcr.io/{image}@{digest(manifest)}")
     revision = (config.get("config", {}).get("Labels") or {}).get("org.opencontainers.image.revision")
