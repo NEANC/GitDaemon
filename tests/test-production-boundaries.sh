@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 验证旧配置的真实拒绝行为。
+# 验证旧配置和非 root 导入的真实拒绝行为。
 set -uo pipefail
 umask 077
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -29,5 +29,24 @@ legacy_env() {
     gm_load_config "$work/none"
 }
 
+# 导入命令使用固定目标，禁止凭据回显，失败保留上一版。
+import_private_data() {
+    local cmd=$root/scripts/git-daemon-config.sh token=$RUN_ROOT/secrets/github-token snap=$RUN_ROOT/hosts/github-hosts.snapshot msg
+    mkdir -p "$RUN_ROOT" || return 1
+    msg=$(printf 'input-sentinel\n' | bash "$cmd" --import-token 2>&1) || return 1
+    [[ $msg != *input-sentinel* && -f $token && $(<"$token") == input-sentinel && $(stat -c %a "$token") == 600 ]] || return 1
+    printf 'two\nlines\n' | bash "$cmd" --import-token && return 1
+    [[ $(<"$token") == input-sentinel ]] || return 1
+    printf '140.82.114.3 github.com\n' | bash "$cmd" --import-hosts || return 1
+    grep -qx '140.82.114.3 github.com' "$snap" || return 1
+    printf '127.0.0.1 github.com\n' | bash "$cmd" --import-hosts && return 1
+    grep -qx '140.82.114.3 github.com' "$snap" || return 1
+    printf original > "$work/external"
+    rm "$token" && ln -s "$work/external" "$token" || return 1
+    printf 'new\n' | bash "$cmd" --import-token && return 1
+    [[ $(<"$work/external") == original ]]
+}
+
 check_boundary legacy_env
+check_boundary import_private_data
 exit "$failed"
