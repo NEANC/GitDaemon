@@ -19,10 +19,15 @@ printf 'PASS 无写权限的构建事件与产物绑定\n'
 publisher=.github/workflows/Docker-PR-Publish.yml
 grep -Fq 'workflow_run:' "$publisher"
 grep -Fq 'workflows: [Docker Image CI]' "$publisher"
+grep -Fq 'needs: verify' "$publisher"
 grep -Fq 'vars.GITDAEMON_ISOLATED_FULL' "$publisher"
-if grep -q 'packages: write' "$publisher"; then exit 1; fi
+[[ $(grep -c 'packages: write' "$publisher") == 1 ]]
+if sed '/^  publish:/,$d' "$publisher" | grep -q 'packages: write'; then exit 1; fi
+if sed -n '/^  publish:/,$p' "$publisher" | grep -Eq 'docker (build|run|load)|bash ci/verify|head_repository|ref:.*head_sha'; then exit 1; fi
+grep -Fq 'needs.verify.outputs.key' "$publisher"
+grep -Fq 'python3 -B ci/gate.py publish' "$publisher"
 bash -n ci/verify.sh
 rc=0
 GITDAEMON_ISOLATED_FULL=disabled bash ci/verify.sh || rc=$?
 [[ $rc == 77 ]]
-printf 'PASS 只读验收必须具备独立授权\n'
+printf 'PASS 受信任验证与发布写权限分离\n'

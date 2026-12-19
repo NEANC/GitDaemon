@@ -52,3 +52,28 @@ jobs:
           path: ${{ runner.temp }}/results/
           retention-days: 7
           if-no-files-found: error
+
+  publish:
+    needs: verify
+    if: needs.verify.result == 'success' && needs.verify.outputs.key != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: git-daemon-ghcr
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: ci
+      - name: 重验来源与同一产物后复制到固定仓库
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_KEY: ${{ needs.verify.outputs.key }}
+        run: python3 -B ci/gate.py publish "$RUNNER_TEMP"
