@@ -25,7 +25,17 @@ CARRIER_DOCKERD_READY_ATTEMPTS=${CARRIER_DOCKERD_READY_ATTEMPTS:-100}
 # 外部事实边界。
 carrier_now_epoch() { date +%s; }
 carrier_current_uid() { id -u; }
-carrier_host_machine_id() { tr -d '[:space:]' < /etc/machine-id; }
+carrier_host_machine_id() {
+    if [[ -e /etc/machine-id ]]; then
+        tr -d '[:space:]' < /etc/machine-id
+    else
+        # 无 machine-id 的 Alpine 以本机公开主机密钥的 SHA-256 标识主机。
+        local pub=/etc/ssh/ssh_host_ed25519_key.pub digest
+        [[ -f $pub && ! -L $pub && $(stat -c '%u %a' "$pub") =~ ^0\ (644|444)$ ]] || return 77
+        digest=$(sha256sum "$pub") || return 77
+        printf '%s\n' "${digest%% *}"
+    fi
+}
 carrier_host_boot_id() { tr -d '[:space:]' < /proc/sys/kernel/random/boot_id; }
 carrier_current_namespace() { stat -Lc '%d %i' /proc/self/ns/net; stat -Lc '%d %i' /proc/self/ns/mnt; }
 carrier_host_namespace() { stat -Lc '%d %i' /proc/1/ns/net; stat -Lc '%d %i' /proc/1/ns/mnt; }
@@ -901,7 +911,7 @@ carrier_host_inventory() {
     identity=$(carrier_host_namespace | tr '\n' ' ')
     socket=$(carrier_host_socket_facts) || return 77
     read -r socket_device socket_inode socket_uid socket_gid socket_mode socket_realpath <<< "$socket"
-    [[ $socket_realpath == /var/run/docker.sock && $socket_uid == 0 && $socket_mode =~ ^0?660$ ]] || return 77
+    [[ ( $socket_realpath == /var/run/docker.sock || $socket_realpath == /run/docker.sock ) && $socket_uid == 0 && $socket_mode =~ ^0?660$ ]] || return 77
     daemon=$(carrier_host_daemon_id) || return 80
     [[ -n $daemon ]] || return 80
     if [[ $phase == after ]]; then

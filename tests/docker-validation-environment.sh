@@ -50,7 +50,15 @@ validation_host_vm_uuid() {
     cat /sys/class/dmi/id/product_uuid 2>/dev/null | tr -d '[:space:]' | tr 'A-Z' 'a-z'
 }
 validation_host_machine_id() {
-    cat /etc/machine-id 2>/dev/null | tr -d '[:space:]'
+    if [[ -e /etc/machine-id ]]; then
+        tr -d '[:space:]' < /etc/machine-id
+    else
+        # 无 machine-id 的 Alpine 以本机公开主机密钥的 SHA-256 标识主机。
+        local pub=/etc/ssh/ssh_host_ed25519_key.pub digest
+        [[ -f $pub && ! -L $pub && $(stat -c '%u %a' "$pub") =~ ^0\ (644|444)$ ]] || return 77
+        digest=$(sha256sum "$pub") || return 77
+        printf '%s\n' "${digest%% *}"
+    fi
 }
 validation_host_boot_id() {
     cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '[:space:]'
@@ -60,10 +68,17 @@ validation_passwd_lookup() { getent passwd "$1" 2>/dev/null | cut -d: -f1,3,4; }
 validation_proc_starttime() { awk '{print $22}' "/proc/$1/stat" 2>/dev/null; }
 validation_proc_owner() { stat -c '%u' "/proc/$1" 2>/dev/null; }
 validation_namespace_facts() {
-    local holder=$VE_HOLDER_PID
-    printf '%s %s ' "$holder" "$(validation_proc_starttime "$holder")"
-    stat -Lc '%d %i ' "/proc/$holder/ns/net" "/proc/$holder/ns/mnt" 2>/dev/null | tr '\n' ' '
-    printf '\n'
+    local holder=$VE_HOLDER_PID ticks net mnt
+    ticks=$(validation_proc_starttime "$holder") || return 77
+    [[ $ticks =~ ^[0-9]+$ ]] || return 77
+    net=$(stat -Lc '%d %i' /proc/self/ns/net) || return 77
+    mnt=$(stat -Lc '%d %i' /proc/self/ns/mnt) || return 77
+    # root 同时复核 holder。普通 runner 无权读取 root 的 /proc/PID/ns，核对自身两项身份。
+    if (( EUID == 0 )); then
+        [[ $(stat -Lc '%d %i' "/proc/$holder/ns/net") == "$net" &&
+           $(stat -Lc '%d %i' "/proc/$holder/ns/mnt") == "$mnt" ]] || return 77
+    fi
+    printf '%s %s %s %s\n' "$holder" "$ticks" "$net" "$mnt"
 }
 validation_manifest_digest() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 validation_manifest_facts() { stat -c '%u %a' -- "$1" 2>/dev/null; }
