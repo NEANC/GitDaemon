@@ -596,6 +596,7 @@ case_create_grants_runner_traverse_without_write() {
     carrier_configure_directory() { record_directory_access "$@"; }
     carrier_create "$approval" "$scratch/state/contract" || return 1
     grep -Fqx "dir-access:$scratch/run/contract:0:10001:710" "$scratch/mutations" || return 1
+    grep -Fqx "dir-access:$scratch/state/contract:0:10001:710" "$scratch/mutations" || return 1
     rm -rf "$scratch"
 }
 

@@ -290,6 +290,7 @@ guard_runner_command() {
                 extra+=(IT_MAPPING_SCENARIO="${mode#mapping-}")
                 net="gm-$run-m-net"
                 routing="--$mode"
+                [[ $mode != mapping-probe ]] || extra+=(IT_EVIDENCE_DIR="$evidence/probe")
             fi
             script+=$'\n''source "$1/tests/docker-validation-environment.sh"'
             script+=$'\n''validation_environment_verify "$2" "$3" || exit $?'
@@ -616,6 +617,9 @@ guard_mapping_main() {
     mkdir -p "$E"
     chmod 755 "$E"
     guard_mapping_control_prepare || return $?
+    if [[ $mode == mapping-probe ]]; then
+        mkdir "$E/probe" && chown "$RUNNER" "$E/probe" || return 80
+    fi
     printf '%s\n' "$existing" > "$E/subnets-before.txt"
     sha256sum "$source"/tests/*.sh "$source"/tests/docker-dns-tools.Dockerfile "$source"/Dockerfile "$source"/compose.yml > "$E/inputs.sha256" || return 80
     sha256sum "$E/inputs.sha256" | cut -d' ' -f1 > "$E/inputs.sha256.digest" || return 80

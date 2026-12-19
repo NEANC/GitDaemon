@@ -269,7 +269,8 @@ carrier_create() {
     run_dir=$runtime_root/$CARRIER_RUN_ID
     [[ ! -e $run_dir ]] || return 77
     mkdir -p "$state_dir" "$run_dir" || { carrier_create_rollback '' '' "$state_dir" "$run_dir"; return 80; }
-    carrier_configure_directory "$state_dir" 0 0 700 || { carrier_create_rollback '' '' "$state_dir" "$run_dir"; return 80; }
+    # runner 需要穿过状态目录访问其下的 guard 证据目录，目录本身只开放遍历权限。
+    carrier_configure_directory "$state_dir" 0 "$CARRIER_RUNNER_GID" 710 || { carrier_create_rollback '' '' "$state_dir" "$run_dir"; return 80; }
     carrier_configure_directory "$run_dir" 0 "$CARRIER_RUNNER_GID" 710 || { carrier_create_rollback '' '' "$state_dir" "$run_dir"; return 80; }
     approval_copy=$state_dir/approval.tsv
     cp -- "$approval" "$approval_copy" || { carrier_create_rollback '' '' "$state_dir" "$run_dir"; return 80; }
