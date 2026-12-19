@@ -381,8 +381,121 @@ mapping_probe_check_upstream_tls() {
     [[ $attachment == "$MP_NETWORK_NAME|true|$image_id|$network_id|$MP_P|$MP_RUN_ID|mapping-probe|probe" ]] || return "$MAPPING_PROBE_FAILURE"
     mapping_probe_upstream_tls_request "$id" "$evidence"
 }
-mapping_probe_check_connect_dial() { return "$MAPPING_PROBE_FAILURE"; }
-mapping_probe_check_git_resolve() { return "$MAPPING_PROBE_FAILURE"; }
+
+# 所有网络操作均绑定已登记的完整容器 ID 和本代的镜像、网络及地址。
+mapping_probe_endpoints() {
+    local generation=${MAPPING_GENERATION:-${MAPPING_ASSERT_GENERATION:-}} ledger net role id address image facts
+    [[ ${IT_NETWORK_GUARD_READY:-} == 1 && -n $generation && ${MAPPING_ACK_GENERATION:-} == "$generation" ]] || return 80
+    [[ -n ${MP_X:-} && -n ${MP_P:-} && -n ${MP_U:-} && -n ${MP_RUN_ID:-} ]] || return 80
+    local MAPPING_ASSERT_GENERATION=$generation
+    mapping_fixture_state_load || return 80
+    [[ $MPF_SCENARIO == mapping-probe && $MPF_RUN_ID == "$MP_RUN_ID" && $MPF_PRODUCT_IMAGE == "$2" &&
+       $MPF_TOOLS_IMAGE == "$3" && $MPF_UPSTREAM_IP == "$MP_U" ]] || return 80
+    net=$(mapping_network_id_load) || return 80
+    [[ $net =~ ^[0-9a-f]{64}$ ]] || return 80
+    ledger=$(resource_ledger_dir) || return 80
+    local RESOURCE_LEDGER_DIR=$ledger RESOURCE_RUN=$MP_RUN_ID
+    resource_crosscheck "$ledger" || return 80
+    for role in probe proxy upstream; do
+        case $role in
+            probe) address=$MP_P image=$2 ;;
+            proxy) address=$MP_X image=$3 ;;
+            upstream) address=$MP_U image=$3 ;;
+        esac
+        id=$(mapping_fixture_docker inspect -f '{{.Id}}' "gm-$MP_RUN_ID-$role") || return 80
+        [[ $id =~ ^[0-9a-f]{64}$ ]] || return 80
+        resource_verify_object container "$id" mapping-probe "$role" '' || return 80
+        image=$(mapping_fixture_docker image inspect -f '{{.Id}}' "$image") || return 80
+        [[ $image =~ ^sha256:[0-9a-f]{64}$ ]] || return 80
+        facts=$(mapping_fixture_docker inspect -f '{{.State.Running}}|{{.Image}}|{{range $k,$v := .NetworkSettings.Networks}}{{$k}}|{{$v.NetworkID}}|{{$v.IPAddress}}{{end}}' "$id") || return 80
+        [[ $facts == "true|$image|$MP_NETWORK_NAME|$net|$address" ]] || return 80
+        case $role in probe) MP_PROBE_PEER=$id ;; proxy) MP_PROBE_PROXY=$id ;; upstream) MP_PROBE_UPSTREAM=$id ;; esac
+    done
+}
+
+mapping_probe_snapshot() {
+    local dst=$1 port path count
+    for port in 8443 8444; do
+        path=$(mapping_proxy_count_path mapping-probe "$port") || return 80
+        count=$(mapping_fixture_docker exec "$MP_PROBE_PROXY" cat "$path") || return 80
+        [[ $count =~ ^(0|[1-9][0-9]{0,8})$ ]] || return 80
+        printf '%s\n' "$count" > "$dst.$port" || return 80
+    done
+    mapping_proxy_log_read_remote "$MP_PROBE_PROXY" > "$dst.connect" || return 80
+    mapping_fixture_docker exec "$MP_PROBE_UPSTREAM" cat "$MAPPING_UPSTREAM_REQUESTS" > "$dst.upstream" || return 80
+    [[ -s $dst.upstream ]] && ! grep -avx 'connection' "$dst.upstream" >/dev/null || return 80
+}
+
+# 单次窗口内每条新增 CONNECT 必须对应预期端口和拨号目的。
+mapping_probe_window() {
+    local mode=$1 dir=$2 rc=0 accept reject upstream dial=- n=0
+    shift 2
+    mkdir "$dir" || return 80
+    mapping_probe_snapshot "$dir/before" || return 80
+    mapping_fixture_docker exec "$MP_PROBE_PEER" "$@" > "$dir/refs" 2> "$dir/stderr" || rc=$?
+    printf '%s\n' "$rc" > "$dir/exit" || return 80
+    mapping_probe_snapshot "$dir/after" || return 80
+    accept=$(( $(<"$dir/after.8443") - $(<"$dir/before.8443") ))
+    reject=$(( $(<"$dir/after.8444") - $(<"$dir/before.8444") ))
+    upstream=$(( $(wc -l < "$dir/after.upstream") - $(wc -l < "$dir/before.upstream") ))
+    case $mode in
+        reject)
+            [[ ( $rc == 7 || $rc == 56 ) && $reject == 1 && $accept == 0 && $upstream == 0 ]] || return 1
+            grep -Eq 'CONNECT tunnel failed, response 403|Received HTTP code 403 from proxy after CONNECT' "$dir/stderr" || return 1
+            n=1 ;;
+        accept)
+            (( rc == 0 && accept > 0 && reject == 0 && upstream == accept )) || return 1
+            dial=$MP_U:443 n=$accept ;;
+        direct)
+            (( rc == 0 && accept == 0 && reject == 0 && upstream > 0 )) || return 1 ;;
+        *) return 80 ;;
+    esac
+    cat "$dir/before.connect" > "$dir/expected.connect" || return 80
+    while (( n > 0 )); do
+        printf 'authority=%s\tmode=%s\tdial_target=%s\n' "$MAPPING_PROXY_AUTHORITY" "$mode" "$dial" >> "$dir/expected.connect" || return 80
+        n=$((n-1))
+    done
+    cmp -s "$dir/expected.connect" "$dir/after.connect" || return 1
+}
+
+mapping_probe_git() {
+    local mode=$1 dir=$2 expected=$3
+    local -a args=(-c http.sslCAInfo="$MAPPING_CLIENT_UPSTREAM_CA")
+    if [[ $mode == direct ]]; then
+        args+=(-c http.proxy= -c "http.curloptResolve=$MAPPING_UPSTREAM_HOST:443:$MP_U")
+    else
+        args+=(-c "http.proxy=https://$MAPPING_PROXY_HOST:8443" -c "http.proxySSLCAInfo=$MAPPING_CLIENT_PROXY_CA"
+            -c "http.curloptResolve=$MAPPING_PROXY_HOST:8443:$MP_X")
+    fi
+    mapping_probe_window "$mode" "$dir" env GIT_SMART_HTTP=0 GIT_TERMINAL_PROMPT=0 NO_PROXY= no_proxy= \
+        timeout 20 git "${args[@]}" ls-remote --exit-code --refs "https://$MAPPING_UPSTREAM_HOST/$MAPPING_UPSTREAM_PATH" "$MAPPING_UPSTREAM_REF" || return $?
+    printf '%s\t%s\n' "$expected" "$MAPPING_UPSTREAM_REF" | cmp -s - "$dir/refs" || return 1
+}
+
+mapping_probe_check_connect_dial() {
+    local dir=$4/connect-dial oid round
+    mapping_probe_endpoints "$@" || return 80
+    mkdir "$dir" || return 80
+    mapping_upstream_git_run "$2" init || return 80
+    for round in 1 2; do
+        oid=$(mapping_upstream_git_run "$2" commit "$MP_RUN_ID proxy $round") || return 80
+        [[ $oid =~ ^[0-9a-f]{40}$ ]] || return 80
+        printf '%s\n' "$oid" > "$dir/oid.$round" || return 80
+        mapping_probe_git accept "$dir/git.$round" "$oid" || return $?
+        mapping_probe_window reject "$dir/reject.$round" curl --silent --show-error --max-time 8 --noproxy '' \
+            --resolve "$MAPPING_PROXY_HOST:8444:$MP_X" --proxy "https://$MAPPING_PROXY_HOST:8444" \
+            --proxy-cacert "$MAPPING_CLIENT_PROXY_CA" --cacert "$MAPPING_CLIENT_UPSTREAM_CA" \
+            "https://$MAPPING_UPSTREAM_HOST/health.txt" || return $?
+    done
+}
+
+mapping_probe_check_git_resolve() {
+    local oid
+    mapping_probe_endpoints "$@" || return 80
+    oid=$(mapping_upstream_git_run "$2" commit "$MP_RUN_ID resolve") || return 80
+    [[ $oid =~ ^[0-9a-f]{40}$ ]] || return 80
+    mapping_probe_git direct "$4/git-resolve" "$oid"
+}
 mapping_probe_check_bridge_drop() { return "$MAPPING_PROBE_FAILURE"; }
 mapping_probe_check_input_drop() { return "$MAPPING_PROBE_FAILURE"; }
 mapping_probe_check_witness_negative() { return "$MAPPING_PROBE_FAILURE"; }

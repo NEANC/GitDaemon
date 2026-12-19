@@ -1848,6 +1848,7 @@ mapping_fixture_start() {
         --entrypoint /bin/sh "$tools_image" \
         -c "exec $root/upstream/serve.sh" \
         >/dev/null || return "$MAPPING_FAILURE"
+    if [[ $scenario == mapping-probe ]]; then mapping_proxy_evidence_reset "$scenario" "$product_image" || return "$MAPPING_FAILURE"; fi
     # 代理：固定地址 X；接受/拒绝端口各用独立计数文件，同一进程不并发读改同一文件。
     proxy_cmd="$root/proxy/proxy.sh $MAPPING_PROXY_ACCEPT_PORT $root/proxy/tls/srv.crt $root/proxy/tls/srv.key $accept_count $MP_U accept &"
     proxy_cmd+=" $root/proxy/proxy.sh $MAPPING_PROXY_REJECT_PORT $root/proxy/tls/srv.crt $root/proxy/tls/srv.key $reject_count $MP_U reject & wait"
