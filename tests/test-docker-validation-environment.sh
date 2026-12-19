@@ -393,7 +393,8 @@ exit 0
 STUB
     cat > "$scratch/source/tests/docker-validation-environment.sh" <<'STUB'
 validation_environment_verify() { return 0; }
-validation_docker() { docker --host unix:///var/run/docker.sock "$@"; }
+# 跳过守卫导出的同名函数，直接调用 PATH 中记录参数的替身。
+validation_docker() { command docker --host unix:///var/run/docker.sock "$@"; }
 STUB
     export RUNNER_ENTRY_LOG="$scratch/runner-entry.log"
     manifest=$(prepare_manifest "$scratch") || return 1
@@ -402,7 +403,8 @@ STUB
     command=$(guard_runner_command full "$scratch/source" run "$scratch/evidence" product tools \
         "$manifest" "$scratch/offline.txt" "$scratch/profile.tsv") || { printf 'command generation failed\n'; return 1; }
     [[ $command != *'unix:///var/run/docker.sock'* ]] || { printf 'runner command hard-coded endpoint: %s\n' "$command"; return 1; }
-    eval "$command" || rc=$?
+    # 限制子 Bash 的函数嵌套深度，替身若再次递归会直接报错。
+    ( export FUNCNEST=32; eval "$command" ) || rc=$?
     [[ $rc == 0 ]] || { printf 'runner command rc=%s\n' "$rc"; return 1; }
     [[ -s $scratch/runner-entry.log ]] || { printf 'runner entry not reached\n'; return 1; }
     endpoints=$(grep -o -- '--host [^ ]*' "$scratch/docker-calls" | sort -u)
