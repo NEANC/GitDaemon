@@ -326,6 +326,12 @@ gm_load_sync_credentials() {
 # 按固定键读取纯数据文件，先验证文件，再合并显式环境和默认值。
 gm_load_config() {
     local file=$1 line key value line_number=0
+    for key in ENABLE_SSH SSH_KEY SSH_AUTH_SOCK SSH_AGENT_PID; do
+        if [[ -v $key ]]; then
+            gm_error "仅支持 HTTPS，请删除旧配置 $key"
+            return 1
+        fi
+    done
     local -A stored=()
     declare -gA GM_CONFIG=()
     GM_CONFIG=(

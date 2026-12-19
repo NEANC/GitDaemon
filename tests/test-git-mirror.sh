@@ -14,6 +14,9 @@ for file in "$ROOT"/scripts/openrc/*; do
     sh -n "$file" || exit 1
     pass "OpenRC 定义 Shell 语法（非运行验证）：${file#"$ROOT"/}"
 done
+if ! bash "$ROOT/tests/test-production-boundaries.sh"; then
+    fail '生产配置边界'
+fi
 if ! bash "$ROOT/tests/test-config-lifecycle.sh"; then
     fail '配置与生命周期行为测试'
 fi
@@ -39,7 +42,7 @@ if ! bash "$ROOT/tests/test-docker.sh"; then
     fail '容器镜像静态与入口行为测试'
 fi
 assert_contains "$ROOT/scripts/deploy-git-mirror.sh" 'REPOS' '部署使用 REPOS 环境变量'
-assert_absent "$ROOT/scripts/deploy-git-mirror.sh" 'systemd|systemctl|apt|yum|sudo|su |doas|SSH|ssh-key|REPOS_FILE' '部署移除非 Alpine 配置与 SSH 回退'
+assert_absent <(grep -Fv -- "--ssh|--ssh-key|--ssh-key=*) gm_error '仅支持 HTTPS，请删除旧的私钥和远程登录参数'; return 2 ;;" "$ROOT/scripts/deploy-git-mirror.sh") 'systemd|systemctl|apt|yum|sudo|su |doas|SSH|ssh-key|REPOS_FILE' '部署移除非 Alpine 配置与 SSH 回退'
 assert_absent "$ROOT/scripts/uninstall-git-mirror.sh" 'systemd|systemctl|apt|yum|sudo|su |doas|/etc/hosts|resolv.conf' '卸载仅操作 OpenRC 文件和应用数据'
 assert_contains "$ROOT/scripts/git-mirror-sync.sh" 'http.curloptResolve' '存在动态地址解析代码（仅静态检查，非功能验收）'
 assert_contains "$ROOT/scripts/git-mirror-sync.sh" 'fetch --progress --atomic --prune' '同步以原子事务拉取引用（静态接线检查）'
