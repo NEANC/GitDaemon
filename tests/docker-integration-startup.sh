@@ -72,7 +72,11 @@ integration_remove() {
                     return 2
                 fi
                 ;;
-            volume) identity=$item ;;
+            volume)
+                # 新卷首次创建前允许空清理，已存在的卷仍须通过账本核验。
+                identity=$(integration_docker volume ls -q --filter "name=^$item$") || return 2
+                [[ -z $identity || $identity == "$item" ]] || return 2
+                ;;
             *) continue ;;
         esac
         [[ -n $identity ]] || continue

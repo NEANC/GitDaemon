@@ -645,6 +645,9 @@ empty_volume_formal_startup() {
 tz_prepare_volume() {
     local volume=$1
     docker volume rm -f "$volume" >/dev/null 2>&1 || true
+    if [[ $volume == "$COMPOSE_VOLUME" ]]; then
+        local IT_SCENARIO=$COMPOSE_SCENARIO IT_ROLE=$COMPOSE_ROLE_VOLUME
+    fi
     docker volume create "$volume" >/dev/null 2>&1 || return 1
     printf '%s\n' 'TZ=Asia/Shanghai' 'LISTEN_ADDRESS=0.0.0.0' 'GIT_PORT=9418' \
         "CRON_SCHEDULE=$TZ_CRON_SYNC" "HOSTS_CRON=$TZ_CRON_HOSTS" \
@@ -767,14 +770,14 @@ compose_config_rejects_missing_tag() {
 # 在测试作用域命名卷内预置卷内配置：写入非默认 LISTEN_ADDRESS 与 GIT_PORT。
 # 全部以 10001 身份完成，符合“不以 root 初始化/修卷权限”的约束。
 compose_prepare_volume_config() {
-    docker volume create "$COMPOSE_VOLUME" >/dev/null 2>&1 || return 1
+    IT_SCENARIO=$COMPOSE_SCENARIO IT_ROLE=$COMPOSE_ROLE_VOLUME docker volume create "$COMPOSE_VOLUME" >/dev/null 2>&1 || return 1
     docker run --rm --user 10001:10001 -v "$COMPOSE_VOLUME:/var/lib/git-daemon" --entrypoint /bin/sh "$IMAGE" \
         -c 'mkdir -p /var/lib/git-daemon/config && printf "%s\n" "LISTEN_ADDRESS=127.0.0.1" "GIT_PORT=19418" > /var/lib/git-daemon/config/mirror.env'
 }
 
 # 在测试作用域命名卷内预置发布用卷内配置：显式 0.0.0.0:9418，与 compose.yml 的固定容器端口一致。
 compose_prepare_publish_volume() {
-    docker volume create "$COMPOSE_VOLUME" >/dev/null 2>&1 || return 1
+    IT_SCENARIO=$COMPOSE_SCENARIO IT_ROLE=$COMPOSE_ROLE_VOLUME docker volume create "$COMPOSE_VOLUME" >/dev/null 2>&1 || return 1
     docker run --rm --user 10001:10001 -v "$COMPOSE_VOLUME:/var/lib/git-daemon" --entrypoint /bin/sh "$IMAGE" \
         -c 'mkdir -p /var/lib/git-daemon/config && printf "%s\n" "LISTEN_ADDRESS=0.0.0.0" "GIT_PORT=9418" > /var/lib/git-daemon/config/mirror.env'
 }
