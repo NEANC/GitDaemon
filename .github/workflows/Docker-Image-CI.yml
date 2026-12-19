@@ -1,0 +1,71 @@
+name: Docker Image CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    tags: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build-amd64
+    if: >-
+      (github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch) ||
+      (github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted) ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+      PR: ${{ github.event.pull_request.number || '0' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: 核对源码、触发事件与脚本语法
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE" =~ ^[0-9a-f]{40}$ && $(git rev-parse HEAD) == "$(git rev-parse "$SOURCE^{commit}")" ]]
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            PYTHONPATH=ci python3 -B -c 'import os, release; release.release_tag("push", os.environ["GITHUB_REF_NAME"], os.environ["SOURCE"])'
+          fi
+          for file in scripts/*.sh scripts/lib/*.sh docker/*.sh ci/*.sh tests/*.sh; do bash -n "$file"; done
+          for file in scripts/openrc/*; do sh -n "$file"; done
+          bash tests/test-ci-build.sh
+          bash tests/test-ci-driver.sh
+          bash tests/test-ci-workflows.sh
+          python3 -B -m unittest discover -s tests -p 'test_ci_*.py'
+          git rev-parse HEAD
+          git ls-tree HEAD -- ci tests docker scripts Dockerfile .dockerignore compose.yml .github/workflows
+      - name: 构建候选镜像和独立夹具
+        run: bash ci/build.sh "$(git rev-parse HEAD)" "$PR" "$RUNNER_TEMP/oci"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/oci/candidate.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tools-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/oci/tools.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: build-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/oci/context.sha256
+            ${{ runner.temp }}/oci/workers.txt
+            ${{ runner.temp }}/oci/buildkit.log
+          if-no-files-found: error
+          retention-days: 7
