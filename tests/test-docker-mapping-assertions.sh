@@ -216,7 +216,7 @@ sa_doubles() {
         printf 'accept\t%s\nreject\t%s\ntotal\t%s\n' "$accept" "$reject" "$((accept + reject))"
     }
     mapping_scenario_connect_evidence() {
-        if [[ ${MAPPING_ASSERT_CASE:-} == dns-false-green || ${MAPPING_ASSERT_CASE:-} == unreachable-map-system ]]; then
+        if [[ ${MAPPING_ASSERT_CASE:-} == dns-false-green || ${MAPPING_ASSERT_CASE:-} == unreachable-map-system || ${MAPPING_ASSERT_CASE:-} == missing-map ]]; then
             [[ -f $3/sync.exit ]] || return 0
             [[ $1 == direct ]] && return 0
         fi
@@ -247,6 +247,7 @@ sa_doubles() {
         printf '%s\tAAAA\tNXDOMAIN\n' "$MAPPING_UPSTREAM_HOST"
         printf '%s\tA\t%s\n' "$MAPPING_PROXY_HOST" "$proxy"
         if [[ ${MAPPING_ASSERT_CASE:-} == dns-false-green || ${MAPPING_ASSERT_CASE:-} == unreachable-map-system ]]; then
+            mkdir -p "$3" || return 80
             printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr aa; QUERY: 1, ANSWER: 1\ngithub.com. 0 IN A %s\n;; SERVER: %s#53\n' "$MP_U" "$MP_D" > "$3/dig-$MAPPING_UPSTREAM_HOST-A.txt"
             printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\n;; flags: qr aa; QUERY: 1, ANSWER: 0\n;; SERVER: %s#53\n' "$MP_D" > "$3/dig-$MAPPING_UPSTREAM_HOST-AAAA.txt"
             printf '0\n' > "$3/dig-$MAPPING_UPSTREAM_HOST-A.exit"
@@ -615,7 +616,7 @@ sa_negative_overrides() {
             D_SYNC_EXIT=1
             D_FSCK=0
             D_UP_AFTER=$D_UP_BEFORE
-            D_CONNECT=''
+            D_CONNECT=$'authority=github.com:443\tmode=reject\tdial_target=-\n'
             D_LOG=$'无地址快照，使用系统 DNS\n传输失败：直连系统 DNS；尝试下一路径\nfatal: unable to access '\''https://github.com/gitdaemon/fixture.git/'\'': Could not resolve host: github.com'
             D_LOG+=$'\n'
             if (( D_REJECT_AFTER > D_REJECT_BEFORE )); then
