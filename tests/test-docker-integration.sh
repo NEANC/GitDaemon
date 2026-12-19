@@ -123,7 +123,6 @@ FIXTURE_PROXY_URL=https://gm-proxy:8443
 FIXTURE_REJECT_PROXY=https://gm-proxy:8444
 FIXTURE_PROXY_NAME=gm-it-proxy-$$
 FIXTURE_CONNECT_COUNT=$FIXTURE_MOUNT/fixture/connect.count
-FIXTURE_GITCONFIG=$FIXTURE_MOUNT/fixture/gitconfig
 FIXTURE_SNAPSHOT=$FIXTURE_MOUNT/hosts/github-hosts.snapshot
 # 地址内容夹具：可信来源端点（测试 CA 签发，SAN=hosts-source.test）与错误证书端点
 # （自签证书，SAN=hosts-badcert.test）。文件由夹具 hosts-put 发布，覆盖多地址/空/超限/备用内容。
@@ -2054,13 +2053,9 @@ fixture_record_proxy_baseline() {
     fixture_record_count "$TEST_ROOT/proxy-baseline"
 }
 
-# 在产品卷内预置私网组输入：仅用于信任测试代理 CA 的全局 Git 配置（http.proxySSLCAInfo），
-# 不关闭任何 TLS 校验。合法映射快照改由独立映射场景写入真实公网格式地址，此处不再写伪合法私网快照。
+# 在实际产品容器中核对测试证书可读，代理和上游分别使用 Git 的专用 CA 参数。
 fixture_prepare_proxy_inputs() {
-    printf '[http]\n\tproxySSLCAInfo = %s\n' "$FIXTURE_PRODUCT_CA" | \
-        docker run --rm -i --user 10001:10001 -v "$FIXTURE_PROD_VOL:$FIXTURE_MOUNT" --entrypoint /bin/sh "$IMAGE" \
-        -c "umask 022; mkdir -p $FIXTURE_MOUNT/fixture; cat > $FIXTURE_GITCONFIG" || return 1
-    return 0
+    docker exec "$FIXTURE_PROD" test -s "$FIXTURE_PRODUCT_CA"
 }
 
 # 在产品容器内以 UID 10001 执行一次同步：显式给出代理地址与映射开关，
@@ -2068,7 +2063,7 @@ fixture_prepare_proxy_inputs() {
 fixture_exec_sync_scenario() {
     local proxy=$1 hosts_update=$2 repos=$3
     docker exec -e "REPOS=$repos" -e "HOME=$FIXTURE_HOME" -e GIT_SMART_HTTP=0 \
-        -e "GIT_SSL_CAINFO=$FIXTURE_PRODUCT_CA" -e "GIT_CONFIG_GLOBAL=$FIXTURE_GITCONFIG" \
+        -e "GIT_SSL_CAINFO=$FIXTURE_PRODUCT_CA" -e "GIT_PROXY_SSL_CAINFO=$FIXTURE_PRODUCT_CA" \
         -e "PROXY_URL=$proxy" -e "ENABLE_HOSTS_UPDATE=$hosts_update" \
         "$FIXTURE_PROD" /usr/local/lib/git-mirror/git-mirror-sync.sh 2>&1
 }
@@ -3316,7 +3311,7 @@ check_https_sync 'TLS 夹具：指定分支同步仅保留所选分支' fixture_
 S8_BASE=$FIXTURE_FAILURES
 fixture_step 'HTTPS 代理：启动 TLS 终结的 CONNECT 代理' fixture_start_proxy
 fixture_step 'HTTPS 代理：经代理取到静态 info/refs（就绪）' fixture_wait_proxy
-fixture_step 'HTTPS 代理：预置代理 CA 信任配置' fixture_prepare_proxy_inputs
+fixture_step 'HTTPS 代理：验证代理 CA 文件可读' fixture_prepare_proxy_inputs
 fixture_step 'HTTPS 代理：记录代理基线计数' fixture_record_proxy_baseline
 if [[ $FIXTURE_FAILURES == $S8_BASE ]]; then PROXY_READY=1; fi
 integration_register_proxy_group

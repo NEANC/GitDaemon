@@ -15,6 +15,17 @@ test_scheduler_identity() {
     return 0
 }
 
+# 普通代理场景必须显式提供两层信任，不依赖产品已隔离的 Git 全局配置。
+test_proxy_ca_environment() (
+    # 捕获真实调用参数，避免用预置的配置文字替代传参检查。
+    docker() { printf '%s\n' "$@"; }
+    local args
+    args=$(fixture_exec_sync_scenario https://proxy yes acme/demo) || return 1
+    grep -Fxq "GIT_PROXY_SSL_CAINFO=$FIXTURE_PRODUCT_CA" <<< "$args" || return 1
+    grep -Fxq "GIT_SSL_CAINFO=$FIXTURE_PRODUCT_CA" <<< "$args" || return 1
+    ! grep -q '^GIT_CONFIG_GLOBAL=' <<< "$args"
+)
+
 # 成功退出与传输路径、代理计数证据不依赖已删除的展示日志。
 test_proxy_success_contract() (
     fixture_exec_sync_scenario() { printf '同步传输路径：配置的 HTTPS 代理\n'; }
@@ -77,6 +88,7 @@ test_sampler_budget() (
 )
 
 check '调度入口父进程与双 UID 正反例' test_scheduler_identity
+check '代理与上游分别传入可信 CA' test_proxy_ca_environment
 check '代理成功不依赖旧展示日志' test_proxy_success_contract
 check '同步停止核对冻结与登记清理' test_sync_stop_contract
 check '地址刷新停止核对实际派发标签及失败负例' test_hosts_stop_contract
