@@ -498,7 +498,7 @@ carrier_run() {
             carrier_host_inventory_compare "$(dirname "$state")" || compared=$?
         fi
     fi
-    carrier_write_final "$evidence" "$primary" "$cleanup" "$inventory" "$compared" "$state" || final=$?
+    carrier_write_final "$evidence" "$primary" "$cleanup" "$inventory" "$compared" "$state" "$profile" || final=$?
     (( primary == 0 )) || return "$primary"
     (( cleanup == 0 && inventory == 0 )) || return 2
     (( compared == 0 )) || return "$compared"
@@ -699,7 +699,7 @@ carrier_residual_count() {
 }
 
 carrier_write_final() {
-    local evidence=$1 primary=$2 cleanup=$3 inventory=$4 compared=$5 state=${6:-} residual=unknown host=FAIL carrier_status=$3 count
+    local evidence=$1 primary=$2 cleanup=$3 inventory=$4 compared=$5 state=${6:-} profile_path=${7:-} residual=unknown host=FAIL carrier_status=$3 count
     local status=$evidence/control/carrier-final.tsv guard=$evidence/guard-final.tsv
     [[ -d $evidence && ! -L $evidence ]] || return 2
     rm -f -- "$evidence/control/mapping-full-summary.tsv" "$evidence/control/mapping-full-finalized.tsv" || return 2
@@ -713,11 +713,19 @@ carrier_write_final() {
     mv -- "$status.tmp" "$status" || return 2
     (( primary == 0 && cleanup == 0 && inventory == 0 && compared == 0 )) && [[ $residual == 0 ]] || return 1
     [[ -f $guard && ! -L $guard ]] || return 1
-    carrier_finalize "$evidence/control" "$guard" "$status"
+    carrier_finalize "$evidence/control" "$guard" "$status" "$profile_path"
 }
 
+# 载体收尾加载映射档案校验器，并绑定本轮冻结 profile 后发布最终汇总。
 carrier_finalize() {
+    local profile_path=${4:-${MAPPING_PROFILE:-${profile:-}}}
+    source "$(dirname "${BASH_SOURCE[0]}")/docker-network-fixture.sh" || return 2
+    source "$(dirname "${BASH_SOURCE[0]}")/docker-mapping-fixture.sh" || return 2
     source "$(dirname "${BASH_SOURCE[0]}")/docker-mapping-assertions.sh" || return 2
+    [[ -n $profile_path ]] || return 2
+    MAPPING_PROFILE=$profile_path
+    IT_CONTROL_DIR=$1
+    MAPPING_INPUT_ROOT=${1%/control}
     mapping_finalize "$@"
 }
 

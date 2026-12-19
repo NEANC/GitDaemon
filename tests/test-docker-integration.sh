@@ -1633,8 +1633,6 @@ check_proxy_slot() {
     return 0
 }
 
-# 集成结束路径的全量验收汇总：写出六零值字段 + 七个 PASS 槽位，供 runner 末尾判定消费。
-# 槽位 MISSING 表示该分组未真实执行；三个退出/残留字段取自本脚本自身清理结果。
 integration_full_summary_write() {
     local file=${1:-} slot
     local -a slots=(mapping_fallback mapping_direct system_fallback system_direct
