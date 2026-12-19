@@ -1295,7 +1295,7 @@ mapping_proxy_dial() {
     local ip=${1:-} port=${2:-} coproc_in coproc_out
     mapping_proxy_upstream_literal "$ip" || return 1
     [[ $port == "$MAPPING_UPSTREAM_PORT" ]] || return 1
-    coproc { timeout 60 busybox nc -q 60 "$ip" "$port"; }
+    coproc { timeout 60 busybox nc -w 60 "$ip" "$port"; }
     MAPPING_PROXY_DIAL_PID=$COPROC_PID
     coproc_in=${COPROC[1]}
     coproc_out=${COPROC[0]}
@@ -1313,7 +1313,9 @@ mapping_proxy_relay() {
     download_pid=$!
     trap 'interrupted=1; kill -TERM "$upload_pid" "$download_pid" ${dial_pid:-} 2>/dev/null || true' TERM INT HUP
     wait -n -p completed "$upload_pid" "$download_pid" || first_rc=$?
-    if [[ $completed == "$download_pid" ]]; then
+    if [[ -z ${completed:-} ]]; then
+        interrupted=1
+    elif [[ $completed == "$download_pid" ]]; then
         kill -TERM "$upload_pid" 2>/dev/null || true
         wait "$upload_pid" 2>/dev/null || true
     else
@@ -1338,7 +1340,7 @@ mapping_proxy_tls_stop() {
     local dir=${MAPPING_PROXY_RUNTIME_DIR:-} pid=${MAPPING_PROXY_TLS_PID:-}
     exec 3>&- 0<&-
     if [[ $pid =~ ^[1-9][0-9]*$ ]]; then
-        kill -TERM "$pid" 2>/dev/null || true
+        # 关闭输入让 s_server 先发送缓冲的 403 和 TLS close_notify。
         wait "$pid" 2>/dev/null || true
     fi
     MAPPING_PROXY_TLS_PID=''
@@ -1357,7 +1359,7 @@ mapping_proxy_tls_start() {
     mkfifo "$dir/in" "$dir/out" || return 1
     in_fifo=$dir/in
     out_fifo=$dir/out
-    openssl s_server -quiet -naccept 1 -accept "$port" -cert "$cert" -key "$key" <"$in_fifo" >"$out_fifo" 2>/dev/null &
+    openssl s_server -4 -quiet -no_ign_eof -naccept 1 -accept "127.0.0.1:$port" -cert "$cert" -key "$key" <"$in_fifo" >"$out_fifo" 2>/dev/null &
     MAPPING_PROXY_TLS_PID=$!
     exec 3>"$in_fifo"
     exec 0<"$out_fifo"
@@ -1406,16 +1408,22 @@ mapping_proxy_loop() {
     return 0
 }
 
-# 代理进程入口（接口 D）：读数损坏返回 80，用法错误返回 2。
+# 在 IPv4 监听和 TLS 服务入口使用相同的代理参数校验。
 # 参数：<端口> <证书> <私钥> <计数文件> <上游地址> <accept|reject>
-mapping_proxy_serve() {
-    local port=${1:-} cert=${2:-} key=${3:-} count_file=${4:-} upstream=${5:-} mode=${6:-} rc=0 connections=0
+mapping_proxy_validate_args() {
+    local port=${1:-} cert=${2:-} key=${3:-} count_file=${4:-} upstream=${5:-} mode=${6:-}
     [[ $# == 6 && $port =~ ^[0-9]{1,5}$ && -n $cert && -n $key && -n $count_file ]] || return "$MAPPING_USAGE"
     case " $MAPPING_PROXY_MODES " in
         *" $mode "*) ;;
         *) return "$MAPPING_USAGE" ;;
     esac
     mapping_proxy_upstream_literal "$upstream" || return "$MAPPING_USAGE"
+}
+
+# 仅在代理入口参数通过校验后初始化计数并处理 TLS 连接。
+mapping_proxy_serve() {
+    local port=${1:-} cert=${2:-} key=${3:-} count_file=${4:-} upstream=${5:-} mode=${6:-} rc=0 connections=0
+    mapping_proxy_validate_args "$@" || return "$MAPPING_USAGE"
     mkdir -p "$(dirname -- "$count_file")" || return "$MAPPING_FAILURE"
     [[ -e $count_file ]] || printf '0\n' > "$count_file" || return "$MAPPING_FAILURE"
     mapping_proxy_count_read "$count_file" >/dev/null || return "$MAPPING_FAILURE"
@@ -1495,8 +1503,38 @@ mapping_proxy_script() {
     declare -f mapping_proxy_upstream_literal mapping_proxy_count_strict mapping_proxy_count_read \
         mapping_proxy_count_bump mapping_proxy_log_path_from_count mapping_proxy_record \
         mapping_proxy_reply mapping_proxy_dial mapping_proxy_relay mapping_proxy_tls_stop mapping_proxy_tls_start \
-        mapping_proxy_loop mapping_proxy_serve
-    printf 'mapping_proxy_serve "$@"\n'
+        mapping_proxy_loop mapping_proxy_validate_args mapping_proxy_serve
+    cat <<'PROXY_GATE'
+# 常驻 IPv4 监听避免 Git 连续取对象时落在两次 s_server 之间。
+# 每个外层连接独占一个回环 TLS 进程，按端口串行更新计数和日志。
+if (( $# != 0 )); then
+    mapping_proxy_validate_args "$@" || exit "$MAPPING_USAGE"
+    [[ -e $4 ]] || printf '0\n' > "$4" || exit 80
+    export FRONT_PORT=$1 FRONT_CERT=$2 FRONT_KEY=$3 FRONT_COUNT=$4 FRONT_IP=$5 FRONT_MODE=$6
+    exec busybox nc -lk -s 0.0.0.0 -p "$1" -e "$0"
+fi
+exec 8>"$FRONT_COUNT.lock"
+busybox flock -x 8 || exit 80
+local_port=$((FRONT_PORT + 10000))
+MAPPING_PROXY_ONCE=1 mapping_proxy_serve "$local_port" "$FRONT_CERT" "$FRONT_KEY" "$FRONT_COUNT" "$FRONT_IP" "$FRONT_MODE" </dev/null >/dev/null 2>&1 &
+server=$!
+for ((i=0; i<200; i++)); do
+    if { exec 6<>"/dev/tcp/127.0.0.1/$local_port"; } 2>/dev/null; then break; fi
+    kill -0 "$server" || exit 80
+    sleep 0.01
+done
+exec 7<&0
+cat <&7 >&6 &
+upload=$!
+cat <&6 &
+download=$!
+# 客户端证书校验失败会先发 EOF。关闭回环连接使 TLS 握手及时退出。
+wait -n "$upload" "$download" || :
+kill "$upload" "$download" 2>/dev/null || :
+wait "$upload" "$download" 2>/dev/null || :
+exec 6>&-
+wait "$server"
+PROXY_GATE
 }
 
 # 资产生成容器边界：单个资产卷挂在镜像既有的 10001 属主目录上，脚本以 UID 10001 运行。
