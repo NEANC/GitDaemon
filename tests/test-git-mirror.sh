@@ -38,7 +38,7 @@ fi
 for suite in repository-state task-lifecycle repo-gate-signals repository-recovery recovery-lifecycle gc-schedule gc scheduler-recovery scheduler-stop-windows scheduler-hosts-gate entry-hosts-gate; do
     if ! bash "$ROOT/tests/test-$suite.sh"; then fail "恢复与 GC：$suite"; fi
 done
-if ! bash "$ROOT/tests/test-docker.sh"; then
+if ! bash "$ROOT/tests/test-docker.sh" "$@"; then
     fail '容器镜像静态与入口行为测试'
 fi
 assert_contains "$ROOT/scripts/deploy-git-mirror.sh" 'REPOS' '部署使用 REPOS 环境变量'

@@ -367,6 +367,10 @@ check 'Compose IMAGE_TAG 无静默默认' compose_image_tag_explicit
 check 'Compose 强化选项齐备' compose_hardening_options
 check 'Compose 端口发布使用长语法' compose_port_publish_long_syntax
 check 'Compose 环境变量入口齐备' compose_env_entrypoints
-docker_integration_check
+case "${1-}" in
+    --static-only) printf '此入口只执行静态及脚本用例，容器集成由独立 full 入口执行。\n' ;;
+    '') docker_integration_check ;;
+    *) exit 64 ;;
+esac
 printf '容器镜像检查：%s；失败：%s；跳过：%s\n' "$CHECKS" "$FAILURES" "$SKIPPED"
 [[ $FAILURES == 0 ]]
