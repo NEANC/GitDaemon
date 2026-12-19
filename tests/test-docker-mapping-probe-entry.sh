@@ -31,6 +31,9 @@ probe_contract_docker() {
             [[ $action == ps && -z $kind || $action == ls && -n $kind ]] || return 98
             [[ ${1:-} == -aq || ${1:-} == -q ]] || return 98
             shift
+            if [[ $# == 3 && $3 == --no-trunc && $kind != volume ]]; then
+                set -- "$1" "$2"
+            fi
             [[ $# == 2 && $1 == --filter && $2 == label=gitdaemon.run=* && -n ${2#label=gitdaemon.run=} ]] || return 98
             filter=${2#label=gitdaemon.run=}
             for file in "$CASE_DIR/objects"/*; do

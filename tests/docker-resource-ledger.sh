@@ -113,8 +113,8 @@ resource_exists() {
 resource_enumerate() {
     local kind=$1 run=$2
     case "$kind" in
-        container) resource_docker ps -aq --filter "label=gitdaemon.run=$run" ;;
-        network) resource_docker network ls -q --filter "label=gitdaemon.run=$run" ;;
+        container) resource_docker ps -aq --filter "label=gitdaemon.run=$run" --no-trunc ;;
+        network) resource_docker network ls -q --filter "label=gitdaemon.run=$run" --no-trunc ;;
         volume) resource_docker volume ls -q --filter "label=gitdaemon.run=$run" ;;
         *) return 2 ;;
     esac

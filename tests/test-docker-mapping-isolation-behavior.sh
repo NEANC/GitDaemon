@@ -14,8 +14,8 @@ write_profile() {
 # 用完整登记 ID 和真实账本交叉核验隔离入口的所有权。
 resource_docker() {
     case "$*" in
-        "ps -aq --filter label=gitdaemon.run=mtest") printf '%s\n' "$PRODUCT_ID" ;;
-        'network ls -q --filter label=gitdaemon.run=mtest'|'volume ls -q --filter label=gitdaemon.run=mtest') : ;;
+        "ps -aq --filter label=gitdaemon.run=mtest --no-trunc") printf '%s\n' "$PRODUCT_ID" ;;
+        'network ls -q --filter label=gitdaemon.run=mtest --no-trunc'|'volume ls -q --filter label=gitdaemon.run=mtest') : ;;
         "inspect -f {{.Id}} $PRODUCT_ID") printf '%s\n' "$PRODUCT_ID" ;;
         "inspect -f "*" $PRODUCT_ID") printf 'mtest\tmapping-fallback-isolation\tproduct\n' ;;
         *) return 2 ;;
