@@ -510,7 +510,18 @@ docker compose config --quiet
 
 `IMAGE_TAG` 须已设置。Compose 渲染成功不验证容器启动、卷权限、端口可达或 Git 引用；上述回归包含静态检查和桩边界测试，不能整体称为容器实机验收。
 
-实机网络验收必须经过 [docker-network-guard.sh](tests/docker-network-guard.sh)，不能直接运行内部集成脚本或手工设置 `IT_NETWORK_GUARD_READY=1` 冒充 guard。当前 guard 仅面向已授权的 `192.168.10.9` 宿主，外层管理员负责专属隔离规则，业务与 Docker 构建、运行及资源删除使用非 root 用户 `gmtest`；容器保持 UID/GID `10001:10001`、只读根、丢弃 capabilities 与命名卷约束。
+实机网络验收必须经过 [网络守卫](tests/docker-network-guard.sh)。禁止直接设置 `IT_NETWORK_GUARD_READY=1` 绕过守卫。定向检查沿用已授权宿主，`full` 通过独立网络、挂载命名空间和私有 Docker 守护进程执行。外层管理员管理隔离环境，业务用户为 `gmtest`，产品容器保持 `10001:10001`、只读根和最小权限。
+
+[断网回归](ci/regression.sh) 接受已导入镜像的完整本地 ID。它从候选程序层取出脚本，用一次性命名卷执行 `--static-only`，仅覆盖脚本行为和容器静态检查。完整网络验收必须另行成功。已授权的隔离测试机可用以下命令重放本轮冻结输入。
+
+```bash
+# 由外层管理员在 root 拥有的冻结源码目录中执行，目录内应有 input-git-state.txt。
+# 预先准备 gmtest 用户、可用的 Git 工具树及包含 manifest.json 的两个单镜像归档。
+IT_HOST_TOOLS=/opt/gitdaemon-host-tools bash ci/full.sh \
+  check01 /var/lib/validation/product.tar /var/lib/validation/tools.tar
+```
+
+每轮使用不重复的 1 至 10 位字母、数字或连字符标识。检查 `/var/lib/gitdaemon-validation/<标识>/evidence/` 下的 `run.log`、`guard-final.tsv` 和 `control/` 内的负例矩阵、载体清理结果及 `mapping-full-summary.tsv`。保留外层退出码和归档摘要。宿主盘点含容器配置，不应公开上传。
 
 先固定提交、源码目录及对应产品和工具镜像，再在该授权宿主通过 guard 选择 `o1` 或 `startup`，例如（路径、镜像和唯一运行 ID 必须替换为本次实际值，证据目录必须尚不存在且不能位于 `/tmp` 或 `/var/tmp`）：
 
@@ -525,8 +536,8 @@ bash tests/docker-network-guard.sh \
   --tools-image gm-r2-tools:20261007
 ```
 
-`startup` 使用独立运行 ID 和证据目录另行执行；`probe` 仅校准网络边界，不能替代业务验收。当前 guard 支持 `probe/o1/startup/full`，不提供 `c2` 模式；内部 `IT_FILTER=c2` 的六个停止场景不能作为绕过 guard 的理由。不可通过重跑 `full` 冒充定向筛选，也不应为消除 mapping 延期擅自新增 NAT。guard 前置条件不满足时应报告阻塞或跳过。
+`startup` 使用独立运行 ID 和证据目录另行执行；`probe` 仅校准网络边界，不能替代业务验收。定向停止检查使用守卫的 `--mode c2`，覆盖三类任务的 TERM 和 INT。仅运行定向场景不能宣称全量通过。
 
 报告应分别记录固定提交与镜像 ID、环境、执行入口、外层退出码、`PRIMARY_EXIT`、`CLEANUP_EXIT`、失败、跳过与延期项目，并确认本轮标签资源已清空。Docker 不可用时集成入口可返回 `77`，属于跳过而非通过；缺失 Compose 也不能宣称其编排已验证。使用 `IT_FILTER` 只运行部分场景时，不得报告全套通过；保留隔离或清理失败也不能报告完整通过。
 
-**真实 mapping 成功验证不能被静态接线、日志出现 mapping、系统 DNS 回退成功或延期计数替代。** `IT_DEFER_MAPPING=1` 会显式输出 `DEFER` 并累计延期，相关 NAT 与真实 mapping 成功断言仍未验收。没有真实执行证据时，只报告已完成的文档或静态检查，不承诺 CI、代理、映射或容器集成通过。
+全量验收拒绝 `IT_DEFER_MAPPING=1`。必须分别验证代理拒绝后的映射成功、非代理映射直连、系统 DNS 回退及直连、DNS 和 TLS 负例、网络隔离。失败、跳过、延期、缺少证据、资源残留或宿主状态变化都会阻止发布。
