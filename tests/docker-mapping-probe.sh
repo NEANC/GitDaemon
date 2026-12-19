@@ -496,7 +496,44 @@ mapping_probe_check_git_resolve() {
     [[ $oid =~ ^[0-9a-f]{40}$ ]] || return 80
     mapping_probe_git direct "$4/git-resolve" "$oid"
 }
-mapping_probe_check_bridge_drop() { return "$MAPPING_PROBE_FAILURE"; }
-mapping_probe_check_input_drop() { return "$MAPPING_PROBE_FAILURE"; }
-mapping_probe_check_witness_negative() { return "$MAPPING_PROBE_FAILURE"; }
-mapping_probe_check_offline() { return "$MAPPING_PROBE_FAILURE"; }
+# 在产品镜像的 P 占位容器上走同一套校准、暂停、恢复及五目标 DROP 取证。
+mapping_probe_check_bridge_drop() {
+    local MAPPING_ASSERT_GENERATION=$MAPPING_GENERATION MP_ISOLATION_ROLE=probe
+    local MAPPING_ASSERT_CALIBRATED_GENERATION='' IT_EVIDENCE_DIR=$4
+    mapping_probe_endpoints "$@" || return 80
+    mapping_calibrate_witness "$1" || return 80
+    MAPPING_ASSERT_CALIBRATED_GENERATION=$MAPPING_GENERATION
+    mapping_isolation_check "$MP_PROBE_PEER" "$MAPPING_GENERATION" "$1"
+}
+
+# 核对 host-input 的独立计数窗口，不与发布端口合并计数。
+mapping_probe_check_input_drop() {
+    local sub=$4/isolation/host-input before after
+    before=$(mapping_count "$sub/before.rules" "$1" host-input) || return 80
+    after=$(mapping_count "$sub/after.rules" "$1" host-input) || return 80
+    (( after > before )) || return 1
+}
+
+# 各接收端都须观察到停止和恢复，并且实际探测窗口内接收计数不变。
+mapping_probe_check_witness_negative() {
+    local key sub before after
+    for key in $MAPPING_WITNESS_KEYS; do
+        sub=$4/isolation/$key
+        [[ $(cat "$sub/listener.stopped.state") == T && $(cat "$sub/listener.restored.state") =~ ^[RSDI]$ ]] || return 1
+        [[ $(cat "$sub/negative.exit") == 0 && $(cat "$sub/negative/raw.exit") != 0 && -s $sub/negative/raw.log ]] || return 1
+        before=$(mapping_witness "$sub/before.witness") || return 80
+        after=$(mapping_witness "$sub/after.witness") || return 80
+        [[ $before == "$after" ]] || return 1
+    done
+}
+
+# 复验离线清单及容器实际路由，禁止默认路由。
+mapping_probe_check_offline() {
+    validation_environment_verify "$GUARD_RUNNER_MANIFEST" "$GUARD_RUNNER_ATTESTATION" || return 80
+    mapping_fixture_docker exec "$MP_PROBE_PEER" busybox ip -4 route show > "$4/offline.routes" || return 80
+    [[ -s $4/offline.routes ]] && ! grep -q '^default' "$4/offline.routes" || return 1
+    grep -Fq "$MP_CIDR " "$4/offline.routes" || return 1
+    grep -Fq "172.30.244.53 via $MP_GATEWAY " "$4/offline.routes" || return 1
+    grep -Fq "172.30.243.1 via $MP_GATEWAY " "$4/offline.routes" || return 1
+    return 0
+}

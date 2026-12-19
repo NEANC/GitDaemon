@@ -335,8 +335,8 @@ probe_entry_case() {
     return 0
 }
 
-# 同名资源存在并不提供能力证据：逐项调用真实检查，要求未实现检查固定失败。
-probe_unimplemented_checks() {
+# 仅有同名资源时，各项检查都必须拒绝缺失的证据。
+probe_missing_evidence_checks() {
     local key rc failed=0
     source "$HERE/docker-network-fixture.sh"
     source "$HERE/docker-mapping-probe.sh"
@@ -348,12 +348,18 @@ probe_unimplemented_checks() {
     done
     mapping_fixture_docker() { probe_contract_docker "$@"; }
     mapping_fixture_precheck || return 1
-    for key in internal_peer uid_ports dns proxy_tls upstream_tls connect_dial git_resolve bridge_drop input_drop witness_negative offline; do
+    MAPPING_GENERATION=mapping-probe-1 GUARD_RUNNER_MANIFEST=missing GUARD_RUNNER_ATTESTATION=missing
+    validation_environment_verify() { return 77; }
+    for key in internal_peer uid_ports dns proxy_tls upstream_tls connect_dial git_resolve bridge_drop input_drop offline; do
         rc=0
         "mapping_probe_check_$key" profile product tools "$CASE_DIR" || rc=$?
         printf '%s EXPECT=80 ACTUAL=%s\n' "$key" "$rc"
         [[ $rc == 80 ]] || failed=1
     done
+    # 停止状态未得到证明时必须拒绝见证负例。
+    rc=0
+    mapping_probe_check_witness_negative profile product tools "$CASE_DIR" 2>/dev/null || rc=$?
+    [[ $rc == 1 ]] || failed=1
     return "$failed"
 }
 
@@ -404,5 +410,5 @@ done
 for spec in ready:80 wrong-product-image:80 wrong-mount:80 missing-mount:80 wrong-gateway:1 missing-internal:1 fixture-fail:80 wrong-ack:65 control-fail:42 prepare-fail:80 auth-fail:77; do
     ( probe_entry_case "${spec%:*}" "${spec#*:}" ) || failed=1
 done
-( probe_unimplemented_checks ) || failed=1
+( probe_missing_evidence_checks ) || failed=1
 exit "$failed"
