@@ -38,8 +38,8 @@ def execute(mode, work):
                f"清单 `{manifest}` · 配置 `{config}`")
         if mode == "publish":
             require(key == os.getenv("VERIFIED_KEY"), "验证身份与本次下载不一致")
-            push(repo, tag, latest, sha, manifest, files)
-            report(f"已发布并读回 `{tag}`" + (" 和 `latest`" if latest else "") + f" · `{manifest}`")
+            push(repo, tag, latest, sha, manifest, files,
+                 lambda name: report(f"已发布并读回 `{name}` · `{manifest}`"))
             return
         name = "product" if role == "candidate" else "tools"
         (work / f"{name}.oci").write_bytes(raw)

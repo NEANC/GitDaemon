@@ -50,7 +50,7 @@ def lookup(image, tag, auth, inspect):
     return revision
 
 
-def push(repo, tag, latest, sha, manifest, files):
+def push(repo, tag, latest, sha, manifest, files, confirmed):
     """固定目的仓库与工具身份，在一次性私有目录内登录、复制并读回。"""
     image = repo.split("/")[0].lower() + "/git-daemon"
     user = os.environ["GITHUB_ACTOR"]
@@ -91,4 +91,4 @@ def push(repo, tag, latest, sha, manifest, files):
             """重新获取远端清单计算实际摘要。"""
             return digest(request(f"v2/{image}/manifests/{dest}", auth))
 
-        publish(tag, latest, sha, manifest, lambda name: lookup(image, name, auth, inspect), copy, verify)
+        publish(tag, latest, sha, manifest, lambda name: lookup(image, name, auth, inspect), copy, verify, confirmed)

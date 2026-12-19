@@ -142,6 +142,14 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(tar.extractfile(item["Layers"][0]).read(), b"layer data")
             self.assertNotIn("index.json", tar.getnames())
 
+    def test_latest_failure_reports_verified_tag(self):
+        """更新浮动标签失败时保留正式标签独立成功的记录。"""
+        verified = []
+        with self.assertRaises(ValueError):
+            r.publish("v2", True, SHA, "digest", lambda _: None, lambda _: None,
+                      lambda tag: "digest" if tag == "v2" else "wrong", verified.append)
+        self.assertEqual(verified, ["v2"])
+
     def test_publish_order(self):
         """旧提交冲突禁止写入，正式标签核验失败不得更新 latest。"""
         writes = []
