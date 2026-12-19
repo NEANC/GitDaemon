@@ -144,6 +144,33 @@ ENABLE_HOSTS_UPDATE=no
 
 轮换或撤销凭据需要同步处理环境来源、卷内 `GITHUB_TOKEN_FILE` 配置及对应凭据文件，再重建容器刷新运行期来源记录；仅传空值或删除文件并不等于完成撤销。
 
+#### 离线导入 Token 和初始地址快照
+
+先停止同卷实例。首次部署可直接创建命名卷。以下 Bash 示例从标准输入读取本机受保护的文件，不挂载宿主路径。只使用公开仓库时可以省略 Token 导入和 `GITHUB_TOKEN_FILE` 设置。只使用系统 DNS 时也可省略快照导入。
+
+```bash
+(
+  set -eu
+  docker compose stop git-daemon
+  docker volume create git-daemon-data >/dev/null
+  # 使用交付镜像内的固定入口，在禁止联网的一次性容器中写入命名卷。
+  import_data() {
+    docker run --rm -i --network none --read-only --user 10001:10001 \
+      --cap-drop ALL --security-opt no-new-privileges:true \
+      --mount type=volume,source=git-daemon-data,target=/var/lib/git-daemon \
+      --entrypoint /usr/local/lib/git-mirror/git-daemon-config.sh \
+      "ghcr.io/neanc/git-daemon:${IMAGE_TAG:?请先设置已验证的标签}" "$1"
+  }
+  import_data --import-token < "${TOKEN_INPUT:?请指定单行凭据文件路径}"
+  import_data --import-hosts < "${HOSTS_INPUT:?请指定地址列表文件路径}"
+  unset GITHUB_TOKEN
+  export GITHUB_TOKEN_FILE=/var/lib/git-daemon/secrets/github-token
+  docker compose up -d --force-recreate git-daemon
+)
+```
+
+导入器持有容器锁和实例锁。锁忙时返回 `75`，应确认原实例已停止。Token 只能有一行可打印的非空格 ASCII 字符，含末尾可选换行总计不超过 4096 字节。快照从 `IP github.com` 记录中过滤有效公网地址，至少保留一条，再生成 `hosts/github-hosts.snapshot`。输入校验失败时保留原文件。下次重建仍需提供相同的 `GITHUB_TOKEN_FILE` 路径，或把该路径写入卷内配置。
+
 上游按可用条件依次尝试配置的 HTTPS 代理、卷内地址映射、系统 DNS；非代理尝试显式清除代理影响。地址快照只接受白名单 `github.com` 的合法公网地址并保留 TLS 校验，不代表配置后必然连通，也不代表真实 mapping 链路已经通过验收。
 
 ## docker run 部署
