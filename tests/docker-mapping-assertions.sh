@@ -754,7 +754,7 @@ mapping_scenario_data_write() {
     local volume=${1:-} relpath=${2:-} content=${3:-} image=${4:-} status=0
     [[ -n $volume && -n $relpath && -n $image ]] || return 1
     printf '%s' "$content" | mapping_fixture_docker run --rm -i --user 10001:10001 --network none \
-        -v "$volume:$MAPPING_ASSERT_RUN_ROOT" --entrypoint /bin/sh "$image" \
+        -w "$MAPPING_ASSERT_RUN_ROOT" -v "$volume:$MAPPING_ASSERT_RUN_ROOT" --entrypoint /bin/sh "$image" \
         -c "umask 022; mkdir -p \"\$(dirname -- '$relpath')\"; cat > '$relpath'" || status=$?
     [[ $status == 0 ]] || return 1
     return 0

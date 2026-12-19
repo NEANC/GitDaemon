@@ -1516,7 +1516,7 @@ mapping_fixture_asset_write() {
     local relpath=${1:-} content=${2:-} image=${3:-} status=0
     [[ -n $relpath && -n $image ]] || return 1
     printf '%s' "$content" | mapping_fixture_docker run --rm -i --user 10001:10001 --network none \
-        -v "$(mapping_assets_volume):$MAPPING_FIXTURE_MOUNT" --entrypoint /bin/sh "$image" \
+        -w "$MAPPING_FIXTURE_MOUNT" -v "$(mapping_assets_volume):$MAPPING_FIXTURE_MOUNT" --entrypoint /bin/sh "$image" \
         -c "umask 022; mkdir -p \"\$(dirname -- '$relpath')\"; cat > '$relpath' && chmod 755 '$relpath'" || status=$?
     [[ $status == 0 ]] || return 1
     return 0
@@ -1529,10 +1529,10 @@ mapping_fixture_ca_publish() {
     for spec in 'upstream upstream/tls/ca.crt upstream-ca.crt' 'proxy proxy/tls/ca.crt proxy-ca.crt'; do
         read -r role source target <<< "$spec"
         mapping_fixture_docker run --rm --user 10001:10001 --network none \
-            -v "$(mapping_assets_volume):$MAPPING_FIXTURE_MOUNT" --entrypoint cat "$image" "$source" \
+            -w "$MAPPING_FIXTURE_MOUNT" -v "$(mapping_assets_volume):$MAPPING_FIXTURE_MOUNT" --entrypoint cat "$image" "$source" \
             | mapping_fixture_docker run --rm -i --user 10001:10001 --network none \
-                -v "$(mapping_ca_volume):$MAPPING_FIXTURE_MOUNT" --entrypoint /bin/sh "$image" \
-                -c "umask 022; cat > '$target'" || status=$?
+                -w "$MAPPING_FIXTURE_MOUNT" -v "$(mapping_ca_volume):$MAPPING_FIXTURE_MOUNT" --entrypoint /bin/sh "$image" \
+                -c "umask 022; cat > '$target' && test -s '$target'" || status=$?
         [[ $status == 0 ]] || return 1
         printf 'MAPPING_CA_PUBLISH=%s -> %s\n' "$role" "$target"
     done
@@ -1740,6 +1740,8 @@ mapping_fixture_precheck() {
 mapping_fixture_create() {
     local scenario=${1:-} role=${2:-} id
     shift 2
+    # docker create 默认后台创建，不能传 docker run 的 -d。
+    if [[ ${1:-} == -d ]]; then shift; fi
     [[ -n $scenario && -n $role ]] || return 1
     RESOURCE_LEDGER_DIR=$(resource_ledger_dir) || return 1
     RESOURCE_RUN=$MP_RUN_ID
