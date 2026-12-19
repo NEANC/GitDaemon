@@ -56,7 +56,7 @@ sudo ln -s "$(/usr/bin/git --exec-path)" "$root/host-tools/usr/libexec/git-core"
 status=0
 record_test full sudo env IT_HOST_TOOLS="$root/host-tools" bash "$root/ci/full.sh" "$run" \
     "$work/product.tar" "$work/tools.tar" || status=$?
-for file in run.log guard-final.tsv control/{mapping-full-summary.tsv,mapping-full-finalized.tsv,mapping-negative-matrix.tsv,carrier-final.tsv,integration-status.txt}; do
+for file in run.log guard-final.tsv git-state.txt inputs.sha256 inputs.sha256.digest control/{mapping-run-input.tsv,mapping-full-summary.tsv,mapping-full-finalized.tsv,mapping-negative-matrix.tsv,carrier-final.tsv,integration-status.txt}; do
     if sudo test -f "$evidence/$file" && ! sudo test -L "$evidence/$file"; then
         sudo cat "$evidence/$file" > "$logs/${file##*/}"
     elif (( status == 0 )); then
