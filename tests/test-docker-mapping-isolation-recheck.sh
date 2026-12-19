@@ -146,6 +146,10 @@ isolation_requires_per_target_snapshots() (
     isolation_snapshot_boundaries
     mapping_profile_load() { MP_RUN_ID=recheck MP_P=140.82.112.10 MP_BRIDGE=mrecheck; return 0; }
     mapping_control_request() {
+        if [[ $1 == mapping-routes ]]; then
+            [[ $2 == gen1 && $3 == netid-abc && $4 == "$MP_PROFILE_SHA256" ]]
+            return
+        fi
         [[ $1 == mapping-snapshot && $2 == gen1 && $3 == netid-abc && $5 == "$MAPPING_ASSERT_TARGET" ]] || return 80
         count=$((count + 1))
         CONTROL_SEQ=$count
@@ -195,6 +199,10 @@ isolation_snapshots_each_of_five_targets() (
     isolation_snapshot_boundaries
     mapping_profile_load() { return 0; }
     mapping_control_request() {
+        if [[ $1 == mapping-routes ]]; then
+            [[ $2 == gen1 && $3 == netid-abc && $4 == "$MP_PROFILE_SHA256" ]]
+            return
+        fi
         [[ $1 == mapping-snapshot && $2 == gen1 && $3 == netid-abc && $5 == "${keys[$((count / 5))]}" ]] || return 80
         count=$((count + 1))
         CONTROL_SEQ=$count

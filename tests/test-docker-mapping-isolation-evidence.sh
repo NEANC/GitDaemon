@@ -90,6 +90,7 @@ isolation_produces_and_consumes_five_bound_cases() (
     resource_crosscheck() { return 0; }
     resource_verify_object() { [[ $1 == container && $2 == "$product_id" && $3 == mapping-fallback-isolation && $4 == product ]]; }
     mapping_control_request() {
+        [[ $1 == mapping-routes && $2 == g1 && $3 == net-one && $4 == "$MP_PROFILE_SHA256" ]] && return 0
         [[ $1 == mapping-snapshot && $2 == g1 && $3 == net-one && $4 == "$MP_PROFILE_SHA256" && ${5:-} == "$MAPPING_ASSERT_TARGET" ]] || return 65
         count=$((count + 1)); CONTROL_SEQ=$count
         snapshot_write "$root/mapping-snapshot-$count.rules" "$((count % 5 == 0 ? 20 : 10))"
@@ -499,6 +500,7 @@ isolation_stop_failure_restores_or_blocks() (
     mapping_receiver_probe() { probes=$((probes + 1)); [[ $paused == 0 ]] || return 80; }
     mapping_receiver_witness_counts() { printf '0\n0\n0\n0\n'; }
     mapping_control_request() {
+        [[ $1 == mapping-routes && $2 == g1 && $3 == net-one && $4 == "$MP_PROFILE_SHA256" ]] && return 0
         [[ $1 == mapping-snapshot && ${5:-} == cross-network ]] || return 65
         [[ $mode != snapshot_failure || $paused == 0 ]] || return 77
         CONTROL_SEQ=$(( ${CONTROL_SEQ:-0} + 1 ))

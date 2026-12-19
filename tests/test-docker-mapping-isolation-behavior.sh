@@ -64,6 +64,10 @@ write_witness() {
 
 # 注入控制面快照边界，保留真实隔离、规则和见证解析。
 mapping_control_request() {
+    if [[ $1 == mapping-routes ]]; then
+        [[ $2 == gen1 && $3 == netid-abc && $4 == "$MP_PROFILE_SHA256" ]]
+        return
+    fi
     [[ $1 == mapping-snapshot && $2 == gen1 && $3 == netid-abc && $4 == "$MP_PROFILE_SHA256" && $5 == "$TARGET" ]] || return 80
     CONTROL_SEQ=$((CONTROL_SEQ + 1))
     local seq=$CONTROL_SEQ root=${IT_CONTROL_DIR%/control} step

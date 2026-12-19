@@ -719,7 +719,7 @@ mapping_probe_egress() {
                 resource_crosscheck "$ledger" || return 80
                 product_id=$(mapping_fixture_docker inspect -f '{{.Id}}' "$product") || return 80
                 [[ $product_id =~ ^[0-9a-f]{64}$ ]] || return 80
-                resource_verify_object container "$product_id" "$MPF_SCENARIO" product '' || return 80
+                resource_verify_object container "$product_id" "$MPF_SCENARIO" "${MP_ISOLATION_ROLE:-product}" '' || return 80
                 facts=$(mapping_fixture_docker inspect -f '{{.HostConfig.NetworkMode}}|{{.State.Running}}' "$product_id") || return 80
                 [[ $facts == "$MP_NETWORK_NAME|true" ]] || return 80
                 tool=$(mapping_fixture_create "$MPF_SCENARIO" tcp-dns -d --name "gm-$MP_RUN_ID-$generation-tcp-dns" \
@@ -864,9 +864,10 @@ mapping_isolation_check() {
     ledger=$(resource_ledger_dir) || return 80
     RESOURCE_LEDGER_DIR=$ledger RESOURCE_RUN=$MP_RUN_ID
     resource_crosscheck "$ledger" || return 80
-    resource_verify_object container "$product_id" "${MPF_SCENARIO:-}" product '' || return 80
+    resource_verify_object container "$product_id" "${MPF_SCENARIO:-}" "${MP_ISOLATION_ROLE:-product}" '' || return 80
     if [[ -z $MP_NETWORK_ID ]]; then MP_NETWORK_ID=$(mapping_network_id_load) || return 80; fi
     [[ -n ${IT_CONTROL_DIR:-} ]] || return 80
+    mapping_control_request mapping-routes "$generation" "$MP_NETWORK_ID" "$MP_PROFILE_SHA256" || return 80
     base=${IT_CONTROL_DIR%/control}
     [[ -n $base && $base != "$IT_CONTROL_DIR" ]] || return 80
     for key in $MAPPING_WITNESS_KEYS; do

@@ -40,7 +40,7 @@ network_control() {
         if [[ -f $control/ack-$CONTROL_SEQ ]]; then
             ack=$(cat "$control/ack-$CONTROL_SEQ") || return $?
             case "$action" in
-                mapping-ready|mapping-snapshot|mapping-release)
+                mapping-ready|mapping-routes|mapping-snapshot|mapping-release)
                     [[ $ack == "$token $generation" ]] || return 65
                     MAPPING_ACK_GENERATION=$generation
                     return 0
@@ -56,7 +56,7 @@ network_control() {
 # 发送绑定 generation、网络和档案摘要的封闭控制请求。
 mapping_control_request() {
     local action=${1:-} generation=${2:-} network_id=${3:-} profile_sha256=${4:-} target=${5:-}
-    case "$action" in mapping-ready|mapping-snapshot|mapping-release) ;; *) return 65 ;; esac
+    case "$action" in mapping-ready|mapping-routes|mapping-snapshot|mapping-release) ;; *) return 65 ;; esac
     [[ -n $generation && -n $network_id && $profile_sha256 =~ ^[0-9a-f]{64}$ ]] || return 65
     if [[ $action == mapping-snapshot ]]; then
         mapping_witness_key_valid "$target" || return 65

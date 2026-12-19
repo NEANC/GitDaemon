@@ -71,6 +71,12 @@ carrier_runtime_root() { printf '/run/gitdaemon-validation\n'; }
 carrier_holder_namespace() { stat -Lc '%d %i' "/proc/$1/ns/net"; stat -Lc '%d %i' "/proc/$1/ns/mnt"; }
 carrier_start_holder() { unshare --net --mount --propagation private sleep infinity >/dev/null 2>&1 & printf '%s\n' "$!"; }
 carrier_start_dockerd() { local holder=$1; shift; nsenter --target "$holder" --net --mount -- "$@" >/dev/null 2>&1 & printf '%s\n' "$!"; }
+# 为私有 dockerd 准备映射夹具使用的宿主发布地址，地址只存在于 carrier 的网络命名空间。
+carrier_prepare_holder_network() {
+    local holder=$1
+    carrier_effect nsenter --target "$holder" --net -- ip link set lo up || return $?
+    carrier_effect nsenter --target "$holder" --net -- ip -4 addr add 172.30.243.1/32 dev lo || return $?
+}
 carrier_process_alive() { kill -0 "$1" 2>/dev/null; }
 carrier_sleep() { sleep "$1"; }
 carrier_stop_process() { kill -TERM "$1" 2>/dev/null || return 0; }
@@ -281,6 +287,7 @@ carrier_create() {
     holder_start=$(carrier_proc_starttime "$holder") || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
     namespace=$(carrier_holder_namespace "$holder" | tr '\n' ' ') || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
     read -r net_device net_inode mnt_device mnt_inode <<< "$namespace"
+    carrier_prepare_holder_network "$holder" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
     data_root=$state_dir/docker-data; exec_root=$run_dir/docker-exec
     mkdir -p "$data_root" "$exec_root" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
     printf '{"storage-driver":"vfs","features":{"containerd-snapshotter":false}}\n' > "$state_dir/daemon.json" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }

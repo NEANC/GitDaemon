@@ -27,6 +27,10 @@ check_probe_result() (
     # 按真实快照契约生成五条规则及绑定原始文件的七字段收据。
     mapping_control_request() {
         local key spec proto port dest
+        if [[ $1 == mapping-routes ]]; then
+            [[ $2 == gen1 && $3 == netid-abc && $4 == "$MP_PROFILE_SHA256" ]]
+            return
+        fi
         [[ $1 == mapping-snapshot && $2 == gen1 && $3 == netid-abc && $4 == profile-sha && $5 == cross-network ]] || return 80
         requests=$((requests + 1))
         CONTROL_SEQ=$requests
