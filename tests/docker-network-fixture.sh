@@ -91,7 +91,7 @@ network_run() {
     done
     RESOURCE_LEDGER_DIR=$ledger_dir RESOURCE_RUN=$IT_RUN_ID
     resource_create_register container "${IT_SCENARIO:-$IT_RUN_ID}" "${IT_ROLE:-fixture}" -- \
-        command docker create "${cargs[@]}" || return 2
+        resource_docker create "${cargs[@]}" || return 2
     id=$RESOURCE_CREATED_ID
     if (( detached == 1 )); then
         IT_NETWORK_LIBRARY_RUN=1 docker start "$id" >/dev/null || return $?

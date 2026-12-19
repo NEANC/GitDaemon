@@ -7,6 +7,14 @@ GUARD_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 [[ ! -f $GUARD_DIR/docker-resource-ledger.sh ]] || source "$GUARD_DIR/docker-resource-ledger.sh"
 [[ ! -f $GUARD_DIR/docker-mapping-fixture.sh ]] || source "$GUARD_DIR/docker-mapping-fixture.sh"
 [[ ! -f $GUARD_DIR/docker-network-fixture.sh ]] || source "$GUARD_DIR/docker-network-fixture.sh"
+# 绑定后包括日志、清理和 READY 在内的所有查询均走已核验的端点。
+docker() {
+    if [[ ${GUARD_BOUND:-0} == 1 ]]; then
+        validation_docker "$@"
+    else
+        command docker "$@"
+    fi
+}
 OWN_RULES=() OWN_CHAINS=() OWN_NS_RULES=() OWN_NS_CHAINS=()
 PENDING_SIGNAL=0
 GUARD_BOUND=0
@@ -294,6 +302,8 @@ guard_runner_command() {
             fi
             script+=$'\n''source "$1/tests/docker-validation-environment.sh"'
             script+=$'\n''validation_environment_verify "$2" "$3" || exit $?'
+            script+=$'\n''docker() { validation_docker "$@"; }'
+            script+=$'\n''export -f docker'
             script+=$'\n''validation_docker info -f '"'"'{{.ID}}'"'"' >/dev/null || exit $?'
             script+=$'\n'"exec bash \"\$1/tests/test-docker-network.sh\" $routing"
             printf '%q ' env -u VE_DOCKER_ENDPOINT "${filter[@]}" IT_RUN_ID="$run" IT_EVIDENCE_DIR="$evidence" IT_NETWORK="$net" IT_WITNESS_NETWORK="gm-$run-w-net" IT_DNS_IP=172.30.243.53 IT_TOOLS_IMAGE="$tools" IT_PRODUCT_IMAGE="$image" IT_NETWORK_GUARD_READY=1 GUARD_RUNNER_MANIFEST="$manifest" GUARD_RUNNER_ATTESTATION="$attestation" "${extra[@]}" bash -c "$script" _ "$source" "$manifest" "$attestation"

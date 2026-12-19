@@ -1179,7 +1179,7 @@ git --git-dir='"$dir"' remote set-url origin https://github.com/octocat/Nonexist
     before_count=${before_count:-0}
     docker exec "$id" git ls-remote "git://127.0.0.1:9418/$TEST_REPO" >"$TEST_ROOT/cache-read-before.log" 2>&1 || return 1
     requests_before=$(o1_requests) || return 1
-    timeout 90 docker exec -e HOME=/var/lib/git-daemon/home -e "REPOS=octocat/Nonexistent-$COMPOSE_TAG" "$id" \
+    integration_timeout_docker 90 exec -e HOME=/var/lib/git-daemon/home -e "REPOS=octocat/Nonexistent-$COMPOSE_TAG" "$id" \
         /usr/local/lib/git-mirror/git-mirror-sync.sh >"$TEST_ROOT/cache-sync-$CACHE_GENERATION.log" 2>&1 || status=$?
     requests_after=$(o1_requests) || return 1
     printf '缓存失败同步：generation=%s exit=%s requests=%s->%s\n' "$CACHE_GENERATION" "$status" "$requests_before" "$requests_after"
@@ -1831,7 +1831,7 @@ fixture_identity_and_readonly_root() {
 fixture_exec_sync() {
     local repos=$1
     if command -v timeout >/dev/null 2>&1; then
-        timeout 120 docker exec -e "REPOS=$repos" -e "HOME=$FIXTURE_HOME" -e GIT_SMART_HTTP=0 \
+        integration_timeout_docker 120 exec -e "REPOS=$repos" -e "HOME=$FIXTURE_HOME" -e GIT_SMART_HTTP=0 \
             -e "GIT_SSL_CAINFO=$FIXTURE_PRODUCT_CA" "$FIXTURE_PROD" \
             /usr/local/lib/git-mirror/git-mirror-sync.sh
     else
@@ -2843,7 +2843,7 @@ c2_scene_signal() {
 # 把采样侧车容器内的采样时间线复制到测试临时目录；不额外启动容器，避免污染被测 PID 命名空间。
 # 侧车容器即便已随 PID1 退出而停止，docker cp 仍可读取其文件系统快照。
 c2_scene_read_timeline() {
-    timeout "${1:-120}" docker cp "$C2_SAMP:$C2_SAMPLE" "$C2_TIMELINE" >/dev/null 2>&1 || { : > "$C2_TIMELINE"; return 1; }
+    integration_timeout_docker "${1:-120}" cp "$C2_SAMP:$C2_SAMPLE" "$C2_TIMELINE" >/dev/null 2>&1 || { : > "$C2_TIMELINE"; return 1; }
     return 0
 }
 

@@ -15,6 +15,20 @@ if [[ -n ${GUARD_RUNNER_MANIFEST:-} || -n ${GUARD_RUNNER_ATTESTATION:-} ]]; then
     fi
 fi
 
+# 外部 timeout 无法调用 Bash 函数，显式使用与当前 runner 相同的端点。
+integration_timeout_docker() {
+    local duration=$1
+    shift
+    local -a endpoint=()
+    if [[ -n ${VE_DOCKER_ENDPOINT:-} ]]; then
+        endpoint=(--host "$VE_DOCKER_ENDPOINT")
+    elif [[ -n ${GUARD_RUNNER_MANIFEST:-} ]]; then
+        return 77
+    fi
+    timeout "$duration" docker "${endpoint[@]}" "$@"
+}
+
+# 通过已验证的私有 Docker 连接执行集成命令。
 integration_docker() {
     if [[ -n ${GUARD_RUNNER_MANIFEST:-} || -n ${GUARD_RUNNER_ATTESTATION:-} ]] && [[ -z ${VE_DOCKER_ENDPOINT:-} ]]; then
         return 77
