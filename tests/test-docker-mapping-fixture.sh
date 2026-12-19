@@ -416,14 +416,14 @@ runner_prepares_before_ready() {
     mapping_fixture_docker() { prepare_docker "$@"; }
     resource_docker() { prepare_docker "$@"; }
     network_control() {
-        [[ -f $PREP_DIR/evidence/mapping-evidence-volume.txt ]] || return 65
+        [[ -f $PREP_DIR/evidence/mapping-evidence-volume-generation-1.txt ]] || return 65
         resource_crosscheck "$PREP_DIR/resources" || return 65
         printf '%s\n' "$*" >> "$PREP_DIR/ready.calls"
         MAPPING_ACK_GENERATION=generation-1
     }
     mapping_prepare "$profile" mapping-fallback product tools || return 1
     net=$(mapping_network_id_load) || return 1
-    [[ -f $control/resources/ledger.tsv && -f $control/evidence/mapping-evidence-volume.txt ]] || return 1
+    [[ -f $control/resources/ledger.tsv && -f $control/evidence/mapping-evidence-volume-generation-1.txt ]] || return 1
     grep -q $'register\tvolume\tgm-mtest-mapping-evidence\t' "$control/resources/ledger.tsv" || return 1
     witness_id=$(awk -F '\t' '$2 == "register" && $3 == "container" && $7 == "witness" {print $4}' "$control/resources/ledger.tsv")
     [[ $witness_id =~ ^[0-9a-f]{64}$ ]] || return 1
@@ -445,7 +445,7 @@ runner_prepares_before_ready() {
         rc=$?
     fi
     [[ $rc == 80 && ! -e $PREP_DIR/ready.calls ]] || return 1
-    [[ ! -e $PREP_DIR/evidence/mapping-evidence-volume.txt ]] || return 1
+    [[ ! -e $PREP_DIR/evidence/mapping-evidence-volume-generation-1.txt ]] || return 1
 }
 
 networked_start_requires_generation_ack() {

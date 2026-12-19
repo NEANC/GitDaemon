@@ -274,7 +274,6 @@ mapping_ready() {
     mapping_control_request mapping-ready "$generation" "$network_id" "$MP_PROFILE_SHA256"
 }
 
-# 准备阶段只登记离线资产与网络，不启动任何联网容器。
 mapping_prepare() {
     local profile=${1:-} scenario=${2:-} product_image=${3:-} tools_image=${4:-} ledger witness_id network_id attachment facts key entry
     [[ -n $profile && -n $scenario && -n $product_image && -n $tools_image ]] || return 80
@@ -283,7 +282,12 @@ mapping_prepare() {
     ledger=$(resource_ledger_dir) || return 80
     mapping_assets_prepare "$profile" "$scenario" "$product_image" "$ledger" || return 80
     mapping_evidence_volume_prepare "$tools_image" "$scenario" || return 80
-    mapping_evidence_volume_verify "$tools_image" "$scenario" || return 80
+    local proof=$IT_EVIDENCE_DIR/mapping-evidence-volume.txt
+    if [[ -n ${MAPPING_ASSERT_GENERATION:-} ]]; then
+        [[ $MAPPING_ASSERT_GENERATION =~ ^[A-Za-z0-9]+([.-][A-Za-z0-9]+)*$ ]] || return 80
+        proof=$IT_EVIDENCE_DIR/mapping-evidence-volume-$MAPPING_ASSERT_GENERATION.txt
+    fi
+    mapping_evidence_volume_verify "$tools_image" "$scenario" "$proof" || return 80
     mapping_network_create "$profile" "$ledger" "$scenario" >/dev/null || return 80
     mapping_fixture_precheck || return 80
     RESOURCE_LEDGER_DIR=$ledger RESOURCE_RUN=$MP_RUN_ID
