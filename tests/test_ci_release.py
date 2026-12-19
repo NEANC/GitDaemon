@@ -1,7 +1,11 @@
 """以合成 GitHub 元数据和小型 OCI 镜像验证发布边界。"""
 import hashlib
+import io
+import json
 import sys
+import tarfile
 import unittest
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
@@ -17,6 +21,35 @@ REPO = "NEANC/GitDaemon"
 def digest(data):
     """独立计算测试夹具的 OCI 描述符摘要。"""
     return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def archive(extra=None, arch="amd64", damage=False, user="10001:10001"):
+    """构造符合单平台 OCI 布局的最小归档，支持逐项破坏。"""
+    files = {"oci-layout": b'{"imageLayoutVersion":"1.0.0"}'}
+
+    def blob(kind, value):
+        """将一个内容寻址对象放入测试归档。"""
+        raw = value if isinstance(value, bytes) else json.dumps(value).encode()
+        key = digest(raw)
+        files["blobs/sha256/" + key[7:]] = raw
+        return {"mediaType": "application/vnd.oci.image." + kind, "size": len(raw), "digest": key}
+
+    cfg = blob("config.v1+json", {"os": "linux", "architecture": arch, "config": {
+        "User": user, "Labels": {"org.opencontainers.image.revision": SHA}}})
+    layer = blob("layer.v1.tar+gzip", b"layer data")
+    manifest = blob("manifest.v1+json", {"schemaVersion": 2, "config": cfg, "layers": [layer]})
+    files["index.json"] = json.dumps({"schemaVersion": 2, "manifests": [manifest]}).encode()
+    if damage:
+        files["blobs/sha256/" + layer["digest"][7:]] = b"other data"
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name, raw in files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(raw)
+            tar.addfile(member, io.BytesIO(raw))
+        if extra:
+            tar.addfile(extra)
+    return buf.getvalue()
 
 
 class ReleaseTests(unittest.TestCase):
@@ -68,6 +101,46 @@ class ReleaseTests(unittest.TestCase):
                       [dict(a,workflow_run={"id":40,"head_sha":SHA})]):
             with self.assertRaises(ValueError):
                 r.artifact(items, self.run)
+
+    def test_zip(self):
+        """平台外层 ZIP 不接受额外路径或摘要错误。"""
+        for name in ("candidate.tar", "../candidate.tar", "/candidate.tar"):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                z.writestr(name, b"oci")
+            raw = buf.getvalue()
+            if name == "candidate.tar":
+                self.assertEqual(r.unpack(raw, digest(raw)), b"oci")
+            else:
+                with self.assertRaises(ValueError):
+                    r.unpack(raw, digest(raw))
+            with self.assertRaises(ValueError):
+                r.unpack(raw, digest(b"wrong"))
+
+    def test_oci(self):
+        """拒绝路径穿越、链接、重复目标、摘要错误、错误平台、身份或提交。"""
+        self.assertTrue(r.validate(archive(), SHA)[0].startswith("sha256:"))
+        link = tarfile.TarInfo("link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "/outside"
+        for raw in (archive(link), archive(tarfile.TarInfo("../other")), archive(tarfile.TarInfo("index.json")),
+                    archive(damage=True), archive(arch="arm64"), archive(user="0")):
+            with self.assertRaises(ValueError):
+                r.validate(raw, SHA)
+        with self.assertRaises(ValueError):
+            r.validate(archive(), "f"*40)
+
+    def test_runtime_archive(self):
+        """运行时清单从已验证对象重建，不采信归档自带的标签和路径。"""
+        manifest, config, blobs = r.validate(archive(), SHA)
+        buf = io.BytesIO()
+        r.runtime_archive(buf, manifest, blobs, "product")
+        with tarfile.open(fileobj=io.BytesIO(buf.getvalue())) as tar:
+            item, = json.load(tar.extractfile("manifest.json"))
+            self.assertEqual(item["RepoTags"], ["git-daemon:product"])
+            self.assertEqual(digest(tar.extractfile(item["Config"]).read()), config)
+            self.assertEqual(tar.extractfile(item["Layers"][0]).read(), b"layer data")
+            self.assertNotIn("index.json", tar.getnames())
 
 if __name__ == "__main__":
     unittest.main()
