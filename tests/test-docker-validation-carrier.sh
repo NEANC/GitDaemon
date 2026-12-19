@@ -943,10 +943,11 @@ case_host_inventory_normalizes_and_sorts_rules() {
     printf 'iptables-save \n' > "$before/iptables.argv"; cp "$before/iptables.argv" "$after/iptables.argv"
     printf '0\n' > "$before/iptables.exit"; cp "$before/iptables.exit" "$after/iptables.exit"
     : > "$before/iptables.stderr"; : > "$after/iptables.stderr"
-    printf '[1:2] -A B -j DROP\n[3:4] -A A -j ACCEPT\n' > "$before/iptables.stdout"
-    printf '[9:8] -A B -j DROP\n[7:6] -A A -j ACCEPT\n' > "$after/iptables.stdout"
+    printf ':INPUT ACCEPT [1:2]\n[1:2] -A B -j DROP\n[3:4] -A A -j ACCEPT\n' > "$before/iptables.stdout"
+    printf ':INPUT ACCEPT [9:8]\n[9:8] -A B -j DROP\n[7:6] -A A -j ACCEPT\n' > "$after/iptables.stdout"
+    [[ $(printf 'valid_lft 98sec preferred_lft 12sec\n' | carrier_host_inventory_normalize address6 /dev/stdin) == 'valid_lft finite preferred_lft finite' ]] || return 1
     carrier_host_inventory_compare "$scratch/state" || return 1
-    printf '[9:8] -A A -j DROP\n[7:6] -A B -j DROP\n' > "$after/iptables.stdout"
+    printf ':INPUT ACCEPT [9:8]\n[9:8] -A A -j DROP\n[7:6] -A B -j DROP\n' > "$after/iptables.stdout"
     carrier_host_inventory_compare "$scratch/state" || rc=$?
     [[ $rc == 1 ]] || return 1
     rm -rf "$scratch"

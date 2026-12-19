@@ -859,7 +859,9 @@ carrier_host_inventory_normalize() {
     local name=$1 path=$2
     case "$name" in
         iptables|ip6tables)
-            sed -E '/^# (Generated|Completed) /d; s/^\[[0-9]+:[0-9]+\][[:space:]]*//' "$path" ;;
+            sed -E '/^# (Generated|Completed) /d; s/\[[0-9]+:[0-9]+\]//g; s/^[[:space:]]+//' "$path" ;;
+        address4|address6)
+            sed -E 's/valid_lft [0-9]+sec/valid_lft finite/g; s/preferred_lft [0-9]+sec/preferred_lft finite/g' "$path" ;;
         containers|networks|volumes|images) LC_ALL=C sort -u "$path" ;;
         *) cat "$path" ;;
     esac
