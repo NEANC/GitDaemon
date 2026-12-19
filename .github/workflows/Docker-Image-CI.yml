@@ -39,6 +39,8 @@ jobs:
           for file in scripts/openrc/*; do sh -n "$file"; done
           bash tests/test-ci-build.sh
           bash tests/test-ci-driver.sh
+          bash tests/test-ci-evidence.sh
+          bash tests/test-ci-regression.sh
           bash tests/test-ci-workflows.sh
           python3 -B -m unittest discover -s tests -p 'test_ci_*.py'
           git rev-parse HEAD

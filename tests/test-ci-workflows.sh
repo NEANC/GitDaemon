@@ -10,6 +10,9 @@ grep -Fq 'github.event.pull_request.head.repo.full_name' "$build"
 grep -Fq 'github.event.deleted' "$build"
 grep -Fq 'persist-credentials: false' "$build"
 grep -Fq 'bash ci/build.sh' "$build"
+for suite in ci-evidence ci-regression; do
+    grep -Fq "bash tests/test-$suite.sh" "$build"
+done
 for role in candidate tools; do
     grep -Fq "$role-"'${{ github.run_id }}-${{ github.run_attempt }}' "$build"
 done
@@ -19,6 +22,9 @@ printf 'PASS 无写权限的构建事件与产物绑定\n'
 publisher=.github/workflows/Docker-PR-Publish.yml
 grep -Fq 'workflow_run:' "$publisher"
 grep -Fq 'workflows: [Docker Image CI]' "$publisher"
+for suite in docker-mapping-assertions docker-mapping-tls-ca docker-mapping-final-contracts docker-compose-required; do
+    grep -Fq "bash tests/test-$suite.sh" "$publisher"
+done
 grep -Fq 'needs: verify' "$publisher"
 grep -Fq 'vars.GITDAEMON_ISOLATED_FULL' "$publisher"
 [[ $(grep -c 'packages: write' "$publisher") == 1 ]]

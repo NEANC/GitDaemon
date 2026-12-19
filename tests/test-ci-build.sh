@@ -12,7 +12,7 @@ reject_build() {
 reject_build short 0 .
 reject_build aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -1 .
 reject_build aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0 relative
-! grep -Eq '(^|[[:space:]])(docker|sudo|doas)[[:space:]]|docker\.sock|--privileged' ci/build.sh
+if grep -Eq '(^|[[:space:]])(docker[[:space:]]+(build|buildx|run|image|load|create)|sudo|doas)[[:space:]]|docker\.sock|--privileged' ci/build.sh; then exit 1; fi
 grep -Fq 'rootlesskit ' ci/build.sh
 grep -Fq 'type=oci,' ci/build.sh
 grep -Fq 'FROM runtime' tests/docker-dns-tools.Dockerfile
