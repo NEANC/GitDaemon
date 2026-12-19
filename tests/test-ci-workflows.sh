@@ -15,3 +15,14 @@ for role in candidate tools; do
 done
 if grep -Eq 'pull_request_target|schedule:|packages:|: write|secrets\.|sudo |docker build' "$build"; then exit 1; fi
 printf 'PASS 无写权限的构建事件与产物绑定\n'
+# 只有默认分支发布器可以取得写权限，验证产物必须先过独立只读作业。
+publisher=.github/workflows/Docker-PR-Publish.yml
+grep -Fq 'workflow_run:' "$publisher"
+grep -Fq 'workflows: [Docker Image CI]' "$publisher"
+grep -Fq 'vars.GITDAEMON_ISOLATED_FULL' "$publisher"
+if grep -q 'packages: write' "$publisher"; then exit 1; fi
+bash -n ci/verify.sh
+rc=0
+GITDAEMON_ISOLATED_FULL=disabled bash ci/verify.sh || rc=$?
+[[ $rc == 77 ]]
+printf 'PASS 只读验收必须具备独立授权\n'

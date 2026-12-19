@@ -1,0 +1,54 @@
+name: Docker verification and publication
+
+on:
+  workflow_run:
+    workflows: [Docker Image CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      key: ${{ steps.source.outputs.key }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: 检查隔离全量验收授权
+        env:
+          ENABLED: ${{ vars.GITDAEMON_ISOLATED_FULL }}
+        run: |
+          if [[ "$ENABLED" != enabled ]]; then
+            echo '未启用托管隔离验收，本次不发布。' >> "$GITHUB_STEP_SUMMARY"
+            exit 77
+          fi
+      - name: 从平台复核来源和归档
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/verified" "$RUNNER_TEMP/results"
+          python3 -B ci/gate.py prepare "$RUNNER_TEMP/verified"
+          cp "$RUNNER_TEMP/verified/archives.sha256" "$RUNNER_TEMP/results/"
+      - name: 验证同一候选的脚本、网络与生命周期
+        env:
+          GITDAEMON_ISOLATED_FULL: ${{ vars.GITDAEMON_ISOLATED_FULL }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: bash ci/verify.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.source.outcome == 'success'
+        with:
+          name: verification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 7
+          if-no-files-found: error
