@@ -323,7 +323,7 @@ mapping_probe_check_proxy_tls() {
             [[ $connect_raw == "$(printf 'authority=%s\tmode=accept\tdial_target=%s:%s' "$MAPPING_PROXY_AUTHORITY" "$MPF_UPSTREAM_IP" "$MAPPING_UPSTREAM_PORT")" ]] || return "$MAPPING_PROBE_FAILURE"
             ( set -C; printf 'request\thttps://%s/health.txt\nauthority\t%s\tcount_before\t%s\tcount_after\t%s\tattribution\twindow-only\n' "$MAPPING_UPSTREAM_HOST" "$MAPPING_PROXY_AUTHORITY" "$before" "$after" > "$evidence/proxy-tls-$label.connect.binding.tsv" ) || return "$MAPPING_PROBE_FAILURE"
         else
-            (( rc == 60 && after == before )) && [[ -z $connect_raw ]] && grep -Eiq 'SSL certificate problem|certificate verify failed' "$stderr" || return "$MAPPING_PROBE_REJECT"
+            (( rc == 60 && after == before )) && [[ -z $connect_raw ]] && grep -Eiq 'SSL certificate problem|certificate verify failed|SSL certificate OpenSSL verify result: unable to get local issuer certificate|no alternative certificate subject name|subject alternative|subjectAltName' "$stderr" || return "$MAPPING_PROBE_REJECT"
         fi
     done
     return 0

@@ -208,7 +208,6 @@ mapping_assert_log_line() {
     awk -v m="$marker" 'index($0, m) { print NR; exit }' "$file"
 }
 
-# CONNECT 证据必须含合法接受记录：authority 精确、拨号目的只能是冻结 U:443。
 mapping_upstream_ca_git_diagnostic() {
     local file=${1:-} target
     [[ -f $file && ! -L $file && -r $file ]] || return 1
@@ -217,13 +216,15 @@ mapping_upstream_ca_git_diagnostic() {
         /^fatal: / {
             if (index($0, target) != 1) { invalid = 1; next }
             detail = substr($0, length(target) + 1)
-            if (detail ~ /^(SSL certificate problem: )?(unable to get (local )?issuer certificate|self-signed certificate in certificate chain|unable to verify the first certificate)$/) found++
+            if (detail == "SSL certificate OpenSSL verify result: unable to get local issuer certificate (20)") found++
+            else if (detail ~ /^(SSL certificate problem: )?(unable to get (local )?issuer certificate|self-signed certificate in certificate chain|unable to verify the first certificate)$/) found++
             else invalid = 1
         }
         END { exit invalid || found != 1 }
     ' "$file"
 }
 
+# CONNECT 证据必须含合法接受记录：authority 精确、拨号目的只能是冻结 U:443。
 mapping_assert_connect_legal() {
     local file=${1:-} upstream=${2:-} line auth mode dial field
     local -a encoded=()
@@ -871,7 +872,7 @@ mapping_tls_injected_evidence() {
         "$((after - before))" "$request_rc" > "$dir/tls-layer.tsv" || return 80
     [[ $request_rc != 0 && $after == "$before" && $dial_after == "$dial_before" ]] || return 1
     cmp -s "$dir/connect.before" "$dir/connect.log" || return 1
-    grep -Fq "$MAPPING_ASSERT_MARK_PROXY_FAIL" "$dir/request.failed.log" || return 1
+    grep -Fq "$MAPPING_ASSERT_MARK_PROXY_FAIL" "$dir/request.failed.log" || mapping_upstream_ca_git_diagnostic "$dir/request.failed.log" || return 1
     [[ -z $(mapping_assert_log_line "$dir/request.failed.log" "$MAPPING_ASSERT_MARK_MAPPING") ]] || return 1
     [[ -z $(mapping_assert_log_line "$dir/request.failed.log" "$MAPPING_ASSERT_MARK_SYSTEM") ]] || return 1
     grep -Eqi 'certificate|issuer|SSL' "$dir/request.failed.log" || return 1
@@ -1352,7 +1353,7 @@ mapping_negative_rejected() {
             cmp -s "$dir/connect.before" "$dir/connect.log" || return 1
             [[ $(wc -l < "$dir/connect.recovered") -gt $(wc -l < "$dir/connect.log") ]] || return 1
             mapping_assert_connect_legal "$dir/connect.recovered.new" "$MP_U" || return 1
-            grep -Fq "$MAPPING_ASSERT_MARK_PROXY_FAIL" "$dir/request.failed.log" || return 1
+            grep -Fq "$MAPPING_ASSERT_MARK_PROXY_FAIL" "$dir/request.failed.log" || mapping_upstream_ca_git_diagnostic "$dir/request.failed.log" || return 1
             [[ -z $(mapping_assert_log_line "$dir/request.failed.log" "$MAPPING_ASSERT_MARK_MAPPING") ]] || return 1
             [[ -z $(mapping_assert_log_line "$dir/request.failed.log" "$MAPPING_ASSERT_MARK_SYSTEM") ]] || return 1
             grep -Eqi 'certificate|issuer|SSL' "$dir/request.failed.log" || return 1
@@ -1360,7 +1361,7 @@ mapping_negative_rejected() {
             return 0
             ;;
         wrong_upstream_ca)
-            local baseline_exit recovery_exit request_exit proxy_before proxy_after proxy_recovered upstream_before upstream_after
+            local baseline_exit recovery_exit request_exit proxy_before proxy_after proxy_recovered upstream_before upstream_after upstream_recovered ca_before ca_after ca_recovered
             [[ -f $dir/case.tsv && ! -L $dir/case.tsv && $(cat "$dir/case.tsv") == wrong_upstream_ca ]] || return 80
             [[ -f $dir/tls-layer.tsv && ! -L $dir/tls-layer.tsv ]] || return 80
             for snapshot in baseline.exit recovery.exit request.exit proxy.before proxy.after proxy.recovered upstream.before upstream.after upstream.recovered ca.before.sha256 ca.after.sha256 ca.recovered.sha256 connect.baseline.new connect.failed.new connect.recovered.new request.failed.log refs.expected refs.actual; do
@@ -1375,7 +1376,6 @@ mapping_negative_rejected() {
             proxy_recovered=$(mapping_assert_uint_file "$dir/proxy.recovered") || return 80
             upstream_before=$(mapping_assert_uint_file "$dir/upstream.before") || return 80
             upstream_after=$(mapping_assert_uint_file "$dir/upstream.after") || return 80
-            local upstream_recovered ca_before ca_after ca_recovered
             upstream_recovered=$(mapping_assert_uint_file "$dir/upstream.recovered") || return 80
             ca_before=$(cat "$dir/ca.before.sha256") || return 80
             ca_after=$(cat "$dir/ca.after.sha256") || return 80
@@ -2113,7 +2113,7 @@ mapping_negative_case_evidence_accept() {
             upstream_before=$(mapping_assert_uint_file "$dir/upstream.before") || return 80
             upstream_after=$(mapping_assert_uint_file "$dir/upstream.after") || return 80
             [[ $upstream_before == "$upstream_after" ]] || return 1
-            grep -Fq "$MAPPING_ASSERT_MARK_PROXY_FAIL" "$dir/request.failed.log" || return 1
+            grep -Fq "$MAPPING_ASSERT_MARK_PROXY_FAIL" "$dir/request.failed.log" || mapping_upstream_ca_git_diagnostic "$dir/request.failed.log" || return 1
             [[ -z $(mapping_assert_log_line "$dir/request.failed.log" "$MAPPING_ASSERT_MARK_MAPPING") ]] || return 1
             [[ -z $(mapping_assert_log_line "$dir/request.failed.log" "$MAPPING_ASSERT_MARK_SYSTEM") ]] || return 1
             grep -Eqi 'certificate|issuer|SSL' "$dir/request.failed.log" || return 1
@@ -2138,7 +2138,6 @@ mapping_negative_case_evidence_accept() {
             upstream_before=$(mapping_assert_uint_file "$dir/upstream.before") || return 80
             upstream_after=$(mapping_assert_uint_file "$dir/upstream.after") || return 80
             dial_recovered=$(mapping_assert_uint_file "$dir/upstream.recovered") || return 80
-            local ca_before ca_after ca_recovered
             ca_before=$(cat "$dir/ca.before.sha256") || return 80
             ca_after=$(cat "$dir/ca.after.sha256") || return 80
             ca_recovered=$(cat "$dir/ca.recovered.sha256") || return 80

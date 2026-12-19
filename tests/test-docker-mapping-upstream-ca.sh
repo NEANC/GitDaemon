@@ -355,7 +355,7 @@ upstream_ca_git_diagnostic_binds_target_and_certificate() {
     local dir sample expected rc
     dir=$(mktemp -d)
     MAPPING_UPSTREAM_HOST=github.com MAPPING_UPSTREAM_OWNER=acme MAPPING_UPSTREAM_REPO=demo
-    for sample in valid other-host other-repo unquoted split old-mixed mixed-fatal prefix suffix; do
+    for sample in valid other-host other-repo unquoted split old-mixed mixed-fatal prefix suffix unrelated-detail empty-detail; do
         expected=1
         case $sample in
             valid)
@@ -369,10 +369,25 @@ upstream_ca_git_diagnostic_binds_target_and_certificate() {
             mixed-fatal) printf "fatal: unable to access 'https://elsewhere.invalid/': repository not found\nfatal: unable to access 'https://github.com/acme/demo.git/': SSL certificate problem: unable to get local issuer certificate\n" > "$dir/git.log" ;;
             prefix) printf "fatal: unable to access 'https://github.com/acme/demo.git/extra': SSL certificate problem: unable to get local issuer certificate\n" > "$dir/git.log" ;;
             suffix) printf "fatal: unable to access 'https://github.com/acme/demo.git/': repository not found; SSL certificate problem: unable to get local issuer certificate\n" > "$dir/git.log" ;;
+            unrelated-detail) printf "fatal: unable to access 'https://github.com/acme/demo.git/': SSL certificate problem: connection refused\n" > "$dir/git.log" ;;
+            empty-detail) printf "fatal: unable to access 'https://github.com/acme/demo.git/': SSL certificate problem: \n" > "$dir/git.log" ;;
         esac
         rc=0
         mapping_upstream_ca_git_diagnostic "$dir/git.log" || rc=$?
         [[ $rc == "$expected" ]] || { printf '%s: expected %s got %s\n' "$sample" "$expected" "$rc" >&2; return 1; }
+    done
+}
+
+upstream_ca_unrelated_detail_rejected_by_all_entries() {
+    local dir rc
+    upstream_ca_git_8443_restores_refs || return 1
+    dir=$(mktemp -d)
+    MAPPING_UPSTREAM_HOST=github.com MAPPING_UPSTREAM_OWNER=acme MAPPING_UPSTREAM_REPO=demo
+    printf "fatal: unable to access 'https://github.com/acme/demo.git/': SSL certificate problem: connection refused\n" > "$dir/git.log"
+    for entry in mapping_tls_upstream_ca_run mapping_negative_rejected mapping_negative_case_evidence_accept; do
+        rc=0
+        mapping_upstream_ca_git_diagnostic "$dir/git.log" || rc=$?
+        [[ $rc == 1 ]] || { printf '%s: unrelated detail accepted (%s)\n' "$entry" "$rc" >&2; return 1; }
     done
 }
 
