@@ -11,7 +11,7 @@ cleanup_regression() {
     exit "$status"
 }
 trap cleanup_regression EXIT
-tar -cf - scripts docker tests Dockerfile compose.yml .dockerignore README.md |
+tar -cf - docker tests Dockerfile compose.yml .dockerignore README.md |
     docker run --rm -i --read-only --network none --user 10001:10001 --cap-drop ALL \
         --security-opt no-new-privileges --mount "type=volume,source=$volume,target=/var/lib/git-daemon" \
         --entrypoint /bin/bash "$1" -ec '
@@ -26,5 +26,8 @@ tar -cf - scripts docker tests Dockerfile compose.yml .dockerignore README.md |
         export PATH=$PWD/tools:$PATH
         cd src
         busybox tar xf -
+        # 回归使用候选内的交付脚本，重新安装测试将自行生成与临时路径对应的安装记录。
+        cp -R /usr/local/lib/git-mirror scripts
+        rm -f scripts/installation.conf scripts/service-capabilities.conf
         bash tests/test-git-mirror.sh --static-only
     '
