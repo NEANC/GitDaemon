@@ -13,7 +13,20 @@ resource_ledger_load() {
     declare -gA RESOURCE_LEDGER_ACTIVE=(["container|$(printf '%064d' 1)"]='1|mapping-probe|probe|hash|digest|contract')
     if [[ $CASE_MODE == wrong-ledger ]]; then RESOURCE_LEDGER_ACTIVE["container|$(printf '%064d' 1)"]='1|mapping-probe|other|hash|digest|contract'; fi
 }
-resource_verify_object() { [[ $* == "container $(printf '%064d' 1) mapping-probe probe digest" ]]; }
+# 核对产品探针和共享网络的 DNS 工具容器身份。
+resource_verify_object() {
+    [[ $* == "container $(printf '%064d' 1) mapping-probe probe digest" ||
+        $* == "container dns-tool mapping-probe dns-client " ]]
+}
+
+# 工具容器只能加入已核验的产品探针网络命名空间。
+mapping_fixture_run() {
+    [[ $* == "mapping-probe dns-client --name gm-contract-dns-client --user 10001:10001 --read-only --cap-drop ALL --security-opt no-new-privileges --network container:$(printf '%064d' 1) --entrypoint sleep tools:stable 120" ]] || return 98
+    printf 'dns-tool\n'
+}
+
+# 清理必须指向本轮登记的工具容器。
+resource_remove() { [[ $* == 'container dns-tool' ]]; }
 
 mapping_network_id_load() { printf '%064d\n' 2; }
 
@@ -27,6 +40,10 @@ validation_docker() {
         return 0
     fi
     if [[ $1 == inspect ]]; then
+        if [[ $4 == dns-tool && $3 == '{{.HostConfig.NetworkMode}}|{{.State.Running}}|{{.Image}}' ]]; then
+            printf 'container:%064d|true|tools:stable\n' 1
+            return 0
+        fi
         if [[ ${2:-} == -f && ${3:-} == '{{.Id}}' ]]; then printf '%064d\n' 1; return 0; fi
         if [[ ${3:-} == '{{.HostConfig.NetworkMode}}|{{.State.Running}}|{{.Image}}|{{(index .NetworkSettings.Networks "gm-contract-m-net").NetworkID}}|{{(index .NetworkSettings.Networks "gm-contract-m-net").IPAddress}}' ]]; then
             local network=$(printf '%064d' 2) state=true image
@@ -40,8 +57,8 @@ validation_docker() {
         fi
         return 98
     fi
-    [[ $# == 8 && $1 == exec && $2 == gm-contract-probe && $3 == dig && $4 == +time=1 && $5 == +tries=1 && $6 == "@$MP_D" ]] || return 98
-    local name=$7 type=$8 status=NXDOMAIN answer=0 value='' resolver=$MP_D flags='qr aa' server_suffix=' (UDP)'
+    [[ $# == 11 && $* == "exec dns-tool dig +nocmd +noedns +noauthority +time=1 +tries=1 @$MP_D "* ]] || return 98
+    local name=${10} type=${11} status=NXDOMAIN answer=0 value='' resolver=$MP_D flags='qr aa' server_suffix=' (UDP)'
     if [[ $name == gm-proxy ]]; then status=NOERROR; answer=1; value=$MP_X; fi
     case "${CASE_MODE:-ok}" in
         missing-server) printf ';; no server\n' ; return 0 ;;
@@ -88,20 +105,20 @@ dns_case() (
     if [[ $mode == wrong-ledger ]]; then [[ $(wc -l < "$WORK/calls") == 1 && ! -e $WORK/dns-github.com-A.stdout ]]; return; fi
     if [[ $mode == invalid-image-id ]]; then [[ $(wc -l < "$WORK/calls") == 2 && ! -e $WORK/dns-github.com-A.stdout ]]; return; fi
     if [[ $mode == wrong-attachment || $mode == wrong-network-id || $mode == stopped || $mode == wrong-image ]]; then [[ $(wc -l < "$WORK/calls") == 3 && ! -e $WORK/dns-github.com-A.stdout ]]; return; fi
-    if [[ $mode == existing ]]; then [[ $(cat "$WORK/dns-github.com-A.stdout") == untouched && $(wc -l < "$WORK/calls") == 3 ]]; return; fi
+    if [[ $mode == existing ]]; then [[ $(cat "$WORK/dns-github.com-A.stdout") == untouched && $(wc -l < "$WORK/calls") == 4 ]]; return; fi
     [[ $(wc -l < "$WORK/calls") -ge 4 ]] || return 1
     if [[ $mode == ok ]]; then
-        [[ $(wc -l < "$WORK/calls") == 6 ]] || return 1
+        [[ $(wc -l < "$WORK/calls") == 7 ]] || return 1
         [[ $(sed -n '2p' "$WORK/calls") == 'image inspect -f {{.Id}} product:stable' ]] || return 1
         local -a expected_calls=(
-            "exec gm-contract-probe dig +time=1 +tries=1 @$MP_D github.com A"
-            "exec gm-contract-probe dig +time=1 +tries=1 @$MP_D github.com AAAA"
-            "exec gm-contract-probe dig +time=1 +tries=1 @$MP_D gm-proxy A"
+            "exec dns-tool dig +nocmd +noedns +noauthority +time=1 +tries=1 @$MP_D github.com A"
+            "exec dns-tool dig +nocmd +noedns +noauthority +time=1 +tries=1 @$MP_D github.com AAAA"
+            "exec dns-tool dig +nocmd +noedns +noauthority +time=1 +tries=1 @$MP_D gm-proxy A"
         )
         local index=0
         for file in github.com-A github.com-AAAA gm-proxy-A; do
             [[ -s $WORK/dns-$file.stdout && -f $WORK/dns-$file.stderr && $(cat "$WORK/dns-$file.exit") == 0 ]] || return 1
-            [[ $(sed -n "$((index + 4))p" "$WORK/calls") == "${expected_calls[index]}" ]] || return 1
+            [[ $(sed -n "$((index + 5))p" "$WORK/calls") == "${expected_calls[index]}" ]] || return 1
             index=$((index + 1))
         done
         [[ ! -e $WORK/probe-summary.tsv && ! -e $WORK/mapping-full-summary.tsv ]]

@@ -99,6 +99,7 @@ mapping_probe_check_uid_ports() {
     exit_file=$evidence/uid-ports.raw.exit
     [[ ! -e $log && ! -L $log && ! -e $exit_file && ! -L $exit_file ]] || return "$MAPPING_PROBE_FAILURE"
     script=$(cat <<'UID_SOCKET'
+command -v awk >/dev/null || awk() { busybox awk "$@"; }
 protocol=$1 port=$2 expected=$3
 case "$protocol" in tcp) table=/proc/net/tcp; state=0A ;; udp) table=/proc/net/udp; state=07 ;; *) exit 80 ;; esac
 [ -r "$table" ] || exit 80
@@ -192,6 +193,14 @@ mapping_probe_check_dns() {
     [[ $product_image_id =~ ^sha256:[0-9a-f]{64}$ ]] || return "$MAPPING_PROBE_FAILURE"
     attachment=$(mapping_fixture_docker inspect -f '{{.HostConfig.NetworkMode}}|{{.State.Running}}|{{.Image}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").NetworkID}}|{{(index .NetworkSettings.Networks "'"$MP_NETWORK_NAME"'").IPAddress}}' "$peer") || return "$MAPPING_PROBE_FAILURE"
     [[ $attachment == "$MP_NETWORK_NAME|true|$product_image_id|$network_id|$MP_P" ]] || return "$MAPPING_PROBE_FAILURE"
+    # 产品镜像不带 dig。仅共享已核验探针的网络，工具容器单独登记。
+    local tool facts RESOURCE_LEDGER_DIR=$ledger RESOURCE_RUN=$MP_RUN_ID
+    tool=$(mapping_fixture_run mapping-probe dns-client --name "gm-$MP_RUN_ID-dns-client" \
+        --user 10001:10001 --read-only --cap-drop ALL --security-opt no-new-privileges \
+        --network "container:$id" --entrypoint sleep "$3" 120) || return 80
+    resource_verify_object container "$tool" mapping-probe dns-client '' || return 80
+    facts=$(mapping_fixture_docker inspect -f '{{.HostConfig.NetworkMode}}|{{.State.Running}}|{{.Image}}' "$tool") || return 80
+    [[ $facts == "container:$id|true|$MPF_TOOLS_IMAGE" ]] || return 80
     for spec in "$MAPPING_UPSTREAM_HOST A" "$MAPPING_UPSTREAM_HOST AAAA" "$MAPPING_PROXY_HOST A"; do
         read -r name type <<< "$spec"
         raw=$evidence/dns-$name-$type.stdout
@@ -199,7 +208,7 @@ mapping_probe_check_dns() {
         exit_file=$evidence/dns-$name-$type.exit
         [[ ! -e $raw && ! -L $raw && ! -e $err && ! -L $err && ! -e $exit_file && ! -L $exit_file ]] || return "$MAPPING_PROBE_FAILURE"
         rc=0
-        ( set -C; mapping_fixture_docker exec "$peer" dig +time=1 +tries=1 "@$MP_D" "$name" "$type" > "$raw" 2> "$err" ) || rc=$?
+        ( set -C; mapping_fixture_docker exec "$tool" dig +nocmd +noedns +noauthority +time=1 +tries=1 "@$MP_D" "$name" "$type" > "$raw" 2> "$err" ) || rc=$?
         ( set -C; printf '%s\n' "$rc" > "$exit_file" ) || return "$MAPPING_PROBE_FAILURE"
         (( rc == 0 )) || return "$MAPPING_PROBE_FAILURE"
         [[ -s $raw && ! -s $err ]] || return "$MAPPING_PROBE_FAILURE"
@@ -207,7 +216,7 @@ mapping_probe_check_dns() {
         awk -v resolver="$MP_D" -v name="$name" -v type="$type" -v expected="$MP_X" '
             /^;; ->>HEADER<<-/ { if (++headers != 1 || $0 !~ /opcode: QUERY, status: [A-Z]+,/) bad=1; status=$0; sub(/^.*status: /,"",status); sub(/,.*/,"",status) }
             /^;; flags:/ { if (++flags != 1 || !match($0,/QUERY: 1, ANSWER: [0-9]+,/)) bad=1; authoritative=($0 ~ /^;; flags: ([^; ]+ )*aa([ ;]|$)/); count=substr($0,RSTART,RLENGTH); sub(/^.*ANSWER: /,"",count); sub(/,.*/,"",count) }
-            /^;[^;]/ { if (++questions != 1 || $1 != ";" name "." || $2 != "IN" || $3 != type || NF != 3) bad=1 }
+            /^;[^; ]/ { if (++questions != 1 || $1 != ";" name "." || $2 != "IN" || $3 != type || NF != 3) bad=1 }
             /^;; SERVER:/ { if (++servers != 1 || NF != 3 && !(NF == 4 && ($4 == "(UDP)" || $4 == "(TCP)"))) bad=1; if ($3 != resolver "#53(" resolver ")") mismatch=1 }
             /^[^;]/ && NF { if (NF != 5 || $1 != name "." || $3 != "IN" || $4 != type) bad=1; else { answers++; if ($5 != expected) mismatch=1 } }
             END {
@@ -218,7 +227,7 @@ mapping_probe_check_dns() {
             }
         ' "$raw" || { rc=$?; (( rc == 1 )) && return "$MAPPING_PROBE_REJECT"; return "$MAPPING_PROBE_FAILURE"; }
     done
-    return 0
+    resource_remove container "$tool" || return 80
 }
 
 # 按已核验完整 ID 读取代理接受端口计数，拒绝非整数证据。

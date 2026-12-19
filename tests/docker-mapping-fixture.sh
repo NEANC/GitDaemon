@@ -1628,6 +1628,12 @@ mapping_dns_daemon_args() {
     if [[ -n ${MAPPING_DNS_FAKE_HOST:-} && -n ${MAPPING_DNS_FAKE_IP:-} ]]; then
         fake="--address=/$MAPPING_DNS_FAKE_HOST/$MAPPING_DNS_FAKE_IP"
     fi
+    if [[ ${MPF_SCENARIO:-} == mapping-probe ]]; then
+        printf '%s\n' dnsmasq --keep-in-foreground --no-resolv --no-hosts \
+            "--auth-server=ns.com,$MP_D" --auth-zone=com --auth-zone=gm-proxy \
+            "--host-record=gm-proxy,$MP_X" --log-queries --log-facility=- --pid-file= --user=git-daemon
+        return
+    fi
     printf '%s\n' dnsmasq --keep-in-foreground --no-resolv --no-hosts \
         "--address=/$MAPPING_PROXY_HOST/$MP_X" '--address=/#/' $fake \
         --log-queries --log-facility=- --pid-file= --user=git-daemon
