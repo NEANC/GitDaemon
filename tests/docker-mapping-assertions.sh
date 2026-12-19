@@ -659,16 +659,37 @@ mapping_dns_query() {
     return 0
 }
 
+# 产品没有 dig。每轮查询绑定当前网络命名空间，重启后必须重新创建。
+mapping_dns_client_start() {
+    local client=$1 scenario=$2 id tool facts role=product
+    if [[ -z $client ]]; then
+        client=$(mapping_probe_container) || return 80
+        role=probe
+    fi
+    id=$(mapping_fixture_docker inspect -f '{{.Id}}' "$client") || return 80
+    [[ $id =~ ^[0-9a-f]{64}$ ]] || return 80
+    resource_verify_object container "$id" "$scenario" "$role" '' || return 80
+    tool=$(mapping_fixture_run "$scenario" dns-client --network "container:$id" \
+        --user 10001:10001 --read-only --cap-drop ALL --security-opt no-new-privileges \
+        --entrypoint sleep "$MAPPING_TOOLS_IMAGE" 120) || return 80
+    resource_verify_object container "$tool" "$scenario" dns-client '' || return 80
+    facts=$(mapping_fixture_docker inspect -f '{{.HostConfig.NetworkMode}}|{{.State.Running}}|{{.Image}}' "$tool") || return 80
+    [[ $facts == "container:$id|true|$MAPPING_TOOLS_IMAGE" ]] || return 80
+    printf '%s\n' "$tool"
+}
+
 # 受控 DNS 状态取证：github.com 必须 NXDOMAIN（证明成功不依赖系统 DNS），gm-proxy 指向 X。
 mapping_scenario_dns_state() {
     local kind=${1:-} scenario=${2:-} dir=${3:-} spec name type raw rc
     [[ -n $kind && -n $scenario && -n $dir ]] || return "$MAPPING_ASSERT_FIXTURE"
     mapping_profile_load "$MAPPING_PROFILE" || return "$MAPPING_ASSERT_FIXTURE"
+    local dns_client
+    dns_client=$(mapping_dns_client_start "$MAPPING_ASSERT_PRODUCT" "${scenario:-$MPF_SCENARIO}") || return 80
     for spec in "$MAPPING_UPSTREAM_HOST A" "$MAPPING_UPSTREAM_HOST AAAA" "$MAPPING_PROXY_HOST A"; do
         read -r name type <<< "$spec"
         raw=$dir/dig-$name-$type.txt
         rc=0
-        mapping_fixture_docker exec "${MAPPING_ASSERT_PRODUCT:-$(mapping_dns_container)}" \
+        mapping_fixture_docker exec "$dns_client" \
             dig +time=1 +tries=1 "@$MP_D" "$name" "$type" > "$raw" 2>&1 || rc=$?
         if [[ ${MAPPING_ASSERT_CASE:-} == dns-false-green || ${MAPPING_ASSERT_CASE:-} == unreachable-map-system ]]; then
             printf '%s\n' "$rc" > "$dir/dig-$name-$type.exit" || return "$MAPPING_ASSERT_FIXTURE"
@@ -676,23 +697,26 @@ mapping_scenario_dns_state() {
         mapping_dns_query "${MAPPING_ASSERT_PRODUCT:-dns}" "$MP_D" "$name" "$type" "$raw" "$rc" \
             || return "$MAPPING_ASSERT_FIXTURE"
     done
-    return 0
+    resource_remove container "$dns_client" || return 80
 }
 
 mapping_scenario_dns_client_probe() {
     local client=${1:-} dir=${2:-} state=${3:-} spec name type raw rc=0
     [[ -n $client && -d $dir && -n $state ]] || return "$MAPPING_ASSERT_FIXTURE"
+    local dns_client
+    dns_client=$(mapping_dns_client_start "$MAPPING_ASSERT_PRODUCT" "${scenario:-$MPF_SCENARIO}") || return 80
     for spec in "$MAPPING_UPSTREAM_HOST A" "$MAPPING_UPSTREAM_HOST AAAA" "$MAPPING_PROXY_HOST A"; do
         read -r name type <<< "$spec"
         raw=$dir/dig-$client-$name-$type.txt
         rc=0
-        mapping_fixture_docker exec "$client" dig +time=1 +tries=1 "@$MP_D" "$name" "$type" > "$raw" 2>&1 || rc=$?
+        mapping_fixture_docker exec "$dns_client" dig +time=1 +tries=1 "@$MP_D" "$name" "$type" > "$raw" 2>&1 || rc=$?
         mapping_dns_query "$client" "$MP_D" "$name" "$type" "$raw" "$rc" >> "$state" \
             || return "$MAPPING_ASSERT_FIXTURE"
     done
-    return 0
+    resource_remove container "$dns_client" || return 80
 }
 
+# 通过产品自己的解析器检查恢复后的两个域名。
 mapping_scenario_dns_system_probe() {
     local client=${1:-} dir=${2:-} raw rc=0
     [[ -n $client && -d $dir ]] || return "$MAPPING_ASSERT_FIXTURE"
@@ -718,7 +742,7 @@ mapping_scenario_dns_restore() {
     local MAPPING_ASSERT_KIND=$kind
     mapping_dns_set nxdomain "$scenario" "$dir" || return "$MAPPING_ASSERT_FIXTURE"
     file=$dir/dns.restore
-    mapping_scenario_dns_state "$kind" "$scenario" "$dir" > "$file" || return "$MAPPING_ASSERT_FIXTURE"
+    mapping_scenario_dns_state "$kind" "$scenario" "$dir/dns-rebuild-nxdomain" > "$file" || return "$MAPPING_ASSERT_FIXTURE"
     mapping_assert_dns_file "$file" || rc="$MAPPING_ASSERT_FIXTURE"
     if [[ -n ${MAPPING_ASSERT_PRODUCT:-} ]]; then
         mapping_scenario_product_ready "$MAPPING_ASSERT_PRODUCT" || return "$MAPPING_ASSERT_FIXTURE"

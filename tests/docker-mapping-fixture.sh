@@ -1663,12 +1663,14 @@ mapping_dns_set() {
         mapping_fixture_docker restart "$client" >/dev/null || return "$MAPPING_FAILURE"
         mapping_fixture_wait "$client" || return "$MAPPING_FAILURE"
     done
+    local raw_dir=$dir/dns-rebuild-$mode
+    mkdir -p "$raw_dir" || return 80
     state=$dir/dns-rebuild-$mode.tsv
-    mapping_scenario_dns_state "${MAPPING_ASSERT_KIND:-fallback}" "$scenario" "$dir" > "$state" || return "$MAPPING_FAILURE"
+    mapping_scenario_dns_state "${MAPPING_ASSERT_KIND:-fallback}" "$scenario" "$raw_dir" > "$state" || return "$MAPPING_FAILURE"
     if [[ -n ${MAPPING_ASSERT_PRODUCT:-} ]]; then
         observed=$dir/dns-client-$mode.tsv
         : > "$observed" || return "$MAPPING_FAILURE"
-        mapping_scenario_dns_client_probe "$MAPPING_ASSERT_PRODUCT" "$dir" "$observed" || return "$MAPPING_FAILURE"
+        mapping_scenario_dns_client_probe "$MAPPING_ASSERT_PRODUCT" "$raw_dir" "$observed" || return "$MAPPING_FAILURE"
         cmp -s "$state" "$observed" || return "$MAPPING_FAILURE"
     fi
     if [[ $mode == nxdomain ]]; then
