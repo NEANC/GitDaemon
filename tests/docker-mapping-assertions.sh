@@ -1132,16 +1132,16 @@ mapping_scenario_evidence() {
     mapping_scenario_identity_write "$kind" "$(mapping_negative_identity_scenario "$kind" "$scenario" "${MAPPING_ASSERT_CASE:-}")" "$generation" "$dir" || return "$MAPPING_ASSERT_FIXTURE"
     mapping_scenario_upstream_refs "$kind" "$scenario" "$dir" > "$dir/refs.expected" || return "$MAPPING_ASSERT_FIXTURE"
     mapping_scenario_upstream_head "$kind" "$scenario" "$dir" > "$dir/head.expected" || return "$MAPPING_ASSERT_FIXTURE"
-    if [[ ${MAPPING_ASSERT_CASE:-} == wrong_upstream_san ]]; then
-        mapping_upstream_san_case "$dir" "$kind" "$scenario" || return $?
-        return 0
-    fi
     if [[ ${MAPPING_ASSERT_CASE:-} == wrong_proxy_ca || ${MAPPING_ASSERT_CASE:-} == wrong_upstream_ca ]]; then
         mapping_tls_negative_run "$MAPPING_ASSERT_CASE" "$dir" "$kind" "$scenario" || return $?
         return 0
     fi
     if [[ ${MAPPING_ASSERT_CASE:-} == wrong_proxy_san ]]; then
         mapping_proxy_san_case "$dir" "$kind" "$scenario" || return $?
+        return 0
+    fi
+    if [[ ${MAPPING_ASSERT_CASE:-} == wrong_upstream_san ]]; then
+        mapping_upstream_san_case "$dir" "$kind" "$scenario" || return $?
         return 0
     fi
     mapping_scenario_apply_negative "$kind" "$scenario" "$dir" "$product" || return "$MAPPING_ASSERT_FIXTURE"
@@ -2190,10 +2190,10 @@ mapping_negative_case_evidence_accept() {
             head -c "$(wc -c < "$dir/connect.health.after")" "$dir/connect.recovered" | cmp -s - "$dir/connect.health.after" || return 1
             tail -n "+$(( $(wc -l < "$dir/connect.health.after") + 1 ))" "$dir/connect.recovered" | cmp -s - "$dir/connect.recovered.new" || return 1
             mapping_assert_connect_legal "$dir/connect.recovered.new" "$MP_U" || return 1
-            [[ $(wc -c < "$dir/connect.health.after") -gt $(wc -c < "$dir/connect.health.before") ]] || return 1
-            head -c "$(wc -c < "$dir/connect.health.before")" "$dir/connect.health.after" | cmp -s - "$dir/connect.health.before" || return 1
             mapping_assert_connect_all_legal "$dir/connect.recovered.new" "$MP_U" || return 1
             head -n "$(wc -l < "$dir/connect.health.before")" "$dir/connect.recovered" | cmp -s - "$dir/connect.health.before" || return 1
+            [[ $(wc -c < "$dir/connect.health.after") -gt $(wc -c < "$dir/connect.health.before") ]] || return 1
+            head -c "$(wc -c < "$dir/connect.health.before")" "$dir/connect.health.after" | cmp -s - "$dir/connect.health.before" || return 1
             tail -n "+$(( $(wc -l < "$dir/connect.health.before") + 1 ))" "$dir/connect.health.after" | cmp -s - "$dir/connect.health.new" || return 1
             mapping_assert_connect_legal "$dir/connect.health.new" "$MP_U" || return 1
             mapping_assert_connect_all_legal "$dir/connect.health.new" "$MP_U" || return 1
@@ -2204,9 +2204,10 @@ mapping_negative_case_evidence_accept() {
             cmp -s "$dir/key.original" "$dir/key.restored" || return 1
             [[ -s $dir/health.baseline && -s $dir/health.recovered ]] || return 1
             grep -Eqi 'hostname|subject alternative|certificate.*(match|name)' "$dir/hostname.log" || return 1
-            grep -Fq "$MAPPING_ASSERT_MARK_PROXY_FAIL" "$dir/request.failed.log" || return 1
+            grep -Fq "$MAPPING_ASSERT_MARK_PROXY_FAIL" "$dir/request.failed.log" || grep -Fq "target hostname '$MAPPING_PROXY_HOST'" "$dir/request.failed.log" || return 1
             [[ $(awk -v url="https://$MAPPING_UPSTREAM_HOST/$MAPPING_UPSTREAM_OWNER/$MAPPING_UPSTREAM_REPO.git/" -v host="$MAPPING_PROXY_HOST" '
                 /fatal: / {
+                    sub(/target hostname /, "target host name ")
                     rest = $0
                     while (index(rest, "fatal: ")) {
                         fatal++

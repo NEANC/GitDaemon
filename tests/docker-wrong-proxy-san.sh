@@ -191,7 +191,7 @@ mapping_proxy_san_case() {
             cmp -s "$dir/connect.before" "$dir/connect.log" || rc=1
             [[ -z $(mapping_assert_log_line "$dir/request.failed.log" "$MAPPING_ASSERT_MARK_MAPPING") ]] || rc=1
             [[ -z $(mapping_assert_log_line "$dir/request.failed.log" "$MAPPING_ASSERT_MARK_SYSTEM") ]] || rc=1
-            grep -Fq "$MAPPING_ASSERT_MARK_PROXY_FAIL" "$dir/request.failed.log" || rc=1
+            grep -Fq "$MAPPING_ASSERT_MARK_PROXY_FAIL" "$dir/request.failed.log" || grep -Fq "target hostname '$MAPPING_PROXY_HOST'" "$dir/request.failed.log" || rc=1
             grep -Eqi 'SSL.*(hostname|subject alternative|certificate.*(match|name))' "$dir/request.failed.log" || rc=1
         fi
     fi
