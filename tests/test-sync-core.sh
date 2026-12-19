@@ -345,7 +345,7 @@ resolve_args_builds_mapping() {
     require_function load_resolve_args || return 1
     local snapshot=$TEST_ROOT/resolve.snapshot joined
     GM_CONFIG[ENABLE_HOSTS_UPDATE]=yes
-    GITHUB_HOST=github.com
+    unset GITHUB_HOST
     printf '# FORMAT=1\n# SOURCE=x\n# FETCHED=x\n# DIGEST=sha256:00\n# COUNT=2\n140.82.121.3 github.com\n140.82.121.4 github.com\n' > "$snapshot"
     load_resolve_args "$snapshot" || return 1
     joined=" ${GM_RESOLVE_ARGS[*]} "

@@ -169,7 +169,7 @@ load_resolve_args() {
     while IFS= read -r record; do
         [[ -n $record ]] || continue
         host=${record#* }
-        [[ $host == "$GITHUB_HOST" ]] || continue
+        [[ $host == "${GITHUB_HOST:-github.com}" ]] || continue
         GM_RESOLVE_ARGS+=(-c "http.curloptResolve=$host:443:${record%% *}")
     done <<< "$filtered"
     return 0
