@@ -2698,17 +2698,28 @@ while [ -d /proc/1 ]; do
         for d in /proc/[0-9]*; do
             p=${d#/proc/}
             [ "$p" = "$$" ] && continue
-            cmd=$(tr "\0" " " < "$d/cmdline" 2>/dev/null || true)
-            stat=$(cat "$d/stat" 2>/dev/null || true)
+            cmd=
+            while IFS= read -r -d '' arg; do
+                cmd="$cmd$arg "
+            done < "$d/cmdline" 2>/dev/null
+            IFS= read -r stat < "$d/stat" 2>/dev/null || continue
             rest=${stat##*\) }
             set -- $rest
             ppid=${2-}
             pgid=${3-}
-            uids=$(busybox awk "/^Uid:/{print \$2, \$3}" "$d/status" 2>/dev/null || true)
+            uids=
+            while read -r key real effective rest_uid; do
+                if [ "$key" = Uid: ]; then
+                    uids="$real $effective"
+                    break
+                fi
+            done < "$d/status" 2>/dev/null
             # 进程可能在本帧读取过程中退出；读取失败时跳过该行，避免以空值伪造出 root 进程。
             [ -n "$ppid" ] || continue
             [ -n "$pgid" ] || continue
             [ -n "$uids" ] || continue
+            # Docker exec 在切换到容器用户之前存在短暂的运行时初始化进程。
+            [ "$ppid:$cmd" != "0:runc init " ] || continue
             set -- $uids
             # 同时记录实际 UID 与有效 UID，任一非 10001 都视为出现非 root 身份偏差。
             printf "  pid=%s ppid=%s pgid=%s ruid=%s euid=%s %s\n" "$p" "$ppid" "$pgid" "$1" "$2" "$cmd"
@@ -2903,7 +2914,11 @@ c2_scene_analyze() {
                 nmark++
                 pids = pids pid ","
                 if (ppid != 0 && ppid != 1) ndeep++
-                if (phase=="post" && index("," pre_pids, "," pid ",") == 0) new_after=1
+                # 同步恢复进程退出时用 Bash 子 shell 读取状态，继承父命令行。
+                # 仅排除同一存活父进程的同命令行子 shell，新 worker 仍计入派发。
+                if (phase=="pre") pre_cmd[pid]=cmd
+                if (phase=="post" && index("," pre_pids, "," pid ",") == 0 &&
+                    !(cmd ~ /git-mirror-recover\.sh --repo .* --sync/ && pre_cmd[ppid]==cmd)) new_after=1
             }
         }
         END {
