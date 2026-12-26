@@ -687,6 +687,12 @@ mapping_calibrate_witness() {
     return 0
 }
 
+# 现场探测与证据复核共用 curl 的超时判据，排除 Docker 自身的错误。
+mapping_curl_timeout_log() {
+    if grep -aFq 'Error response from daemon:' "$1"; then return 1; fi
+    grep -aEq 'Connection timed out|Operation timed out|Timeout was reached|^curl: \(28\) Connection timeout after [0-9]+ ms$' "$1"
+}
+
 # 从产品 netns 发起五类目标探测；TCP DNS 由登记工具共享 netns 发起。
 mapping_probe_egress() {
     local product=$1 generation=$2 target=${3:-} dir=${4:-} key spec proto port dest tool facts ledger raw status probe_rc remove_rc product_id write_rc
@@ -773,7 +779,7 @@ mapping_probe_egress() {
                     mapping_probe_record "$dir/probe/command.tsv" "$generation" "$MP_NETWORK_ID" "$key" "${CONTROL_SEQ:-0}" "$status" '' "${argv[@]}" || return 80
                 fi
                 if [[ $status == 0 ]]; then [[ -n $dir ]] || rm -f "$raw"; return 1; fi
-                [[ $status == 28 ]] && ! grep -aFq 'Error response from daemon:' "$raw" && { grep -aFq 'Connection timed out' "$raw" || grep -aFq 'Operation timed out' "$raw" || grep -aFq 'Timeout was reached' "$raw"; } || { [[ -n $dir ]] || rm -f "$raw"; return 80; }
+                [[ $status == 28 ]] && mapping_curl_timeout_log "$raw" || { [[ -n $dir ]] || rm -f "$raw"; return 80; }
                 ;;
         esac
         [[ -n $dir ]] || rm -f "$raw"

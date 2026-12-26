@@ -2049,7 +2049,7 @@ mapping_negative_case_evidence_accept() {
                 grep -aFq 'no servers could be reached' "$sub/negative/raw.log" || return 1
             else
                 { grep -aFq 'refused' "$sub/negative/raw.log" || grep -aFq 'timed out' "$sub/negative/raw.log"; } || return 1
-                { grep -aFq 'timed out' "$sub/probe/raw.log" || grep -aFq 'Timeout' "$sub/probe/raw.log"; } || return 1
+                mapping_curl_timeout_log "$sub/probe/raw.log" || return 1
             fi
             mapping_isolation_raw_log_accept "$sub" negative || return $?
             if [[ $key == dns-tcp ]]; then
