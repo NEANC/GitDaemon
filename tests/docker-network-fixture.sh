@@ -223,6 +223,9 @@ witness_chain_counts() {
     if [[ $mode == mapping ]]; then expected=4; elif [[ $mode != network ]]; then return 1; fi
     awk -v expected="$expected" '
     $3=="RETURN" {
+        # iptables 的数字输出也可能保留协议名称，统一后再与扩展字段核对。
+        if ($4 == "6") $4 = "tcp"
+        else if ($4 == "17") $4 = "udp"
         key=$4 ":" $11; n++
         if($1!~/^[0-9]+$/ || $2!~/^[0-9]+$/ || $10!=$4 || $8!="0.0.0.0/0" || $9!="0.0.0.0/0" || (key!="tcp:dpt:19419" && key!="udp:dpt:53" && key!="tcp:dpt:53" && !(expected==4 && key=="tcp:dpt:19420")))bad=1
         seen[key]++; count[key]=$1
