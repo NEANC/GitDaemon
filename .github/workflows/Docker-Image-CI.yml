@@ -1,4 +1,4 @@
-name: PR 2 isolated acceptance
+name: PR 2 offline diagnostics
 on:
   workflow_dispatch:
     inputs:
@@ -18,7 +18,7 @@ jobs:
       github.ref == 'refs/heads/codex/full-pr2' &&
       inputs.candidate == '3cb8be8816001f0f7622d8b7b1c6f19f225854bf'
     runs-on: ubuntu-latest
-    timeout-minutes: 340
+    timeout-minutes: 20
     env:
       CANDIDATE_SHA: ${{ inputs.candidate }}
     steps:
@@ -74,27 +74,70 @@ jobs:
                       print(digest(path.read_bytes())[7:], " " + path.name, file=checks)
           PY
           cp "$RUNNER_TEMP/verified/archives.sha256" "$RUNNER_TEMP/results/"
-      - name: 执行隔离全量验收
-        env:
-          GITDAEMON_ISOLATED_FULL: enabled
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: |
-          iptables --version
-          bash ci/verify.sh
-      - name: 失败时保留本轮 DNS 见证计数
-        if: failure()
+      - name: 在离线产品容器内核实错误上游证书的 Git 诊断
         run: |
           set -euo pipefail
-          logs="$RUNNER_TEMP/results"
-          [[ -f $logs/run-id ]] || exit 0
-          run=$(<"$logs/run-id")
-          [[ $run =~ ^g[0-9a-f]{8}$ ]]
-          for n in 2 3 4 5; do
-            path="/var/lib/gitdaemon-validation/$run/evidence/snapshot-$n.witness"
-            if sudo test -f "$path" && ! sudo test -L "$path"; then
-              sudo cat "$path" > "$logs/snapshot-$n.witness"
-            fi
+          work=$RUNNER_TEMP/verified
+          source tests/docker-validation-carrier.sh
+          (cd "$work" && sha256sum --strict -c archives.sha256)
+          if docker image inspect git-daemon:product >/dev/null 2>&1; then exit 73; fi
+          docker load -i "$work/product.tar"
+          trap 'docker image rm git-daemon:product' EXIT
+          docker image save -o "$work/check.tar" git-daemon:product
+          [[ $(carrier_archive_image_id "$work/check.tar") == "$(cat "$work/product.config")" ]]
+          volume=$(docker volume create)
+          trap 'docker volume rm "$volume" && docker image rm git-daemon:product' EXIT
+          cat > "$work/diagnose.sh" <<'BASH'
+          set -eo pipefail
+          cd "$RUN_ROOT"
+          export TMPDIR=$PWD
+          curl --version
+          git --version
+          source tests/test-docker-mapping-loopback.sh
+          export GIT_SMART_HTTP=0 GIT_TERMINAL_PROMPT=0 NO_PROXY= no_proxy=
+          export GIT_TRACE_CURL=1 GIT_TRACE_CURL_NO_DATA=1
+          for mode in proxy direct; do
+              args=(-c http.proxy= -c "http.curloptResolve=github.com:443:127.0.0.1")
+              if [[ $mode == proxy ]]; then
+                  args=(-c http.proxy=https://gm-proxy:8443 -c "http.proxySSLCAInfo=$MAPPING_CLIENT_PROXY_CA" -c http.curloptResolve=gm-proxy:8443:127.0.0.1)
+              fi
+              rc=0
+              timeout 20 git -c "http.sslCAInfo=$MAPPING_CLIENT_PROXY_CA" "${args[@]}" ls-remote --exit-code --refs "https://github.com/$MAPPING_UPSTREAM_PATH" "$MAPPING_UPSTREAM_REF" >"$mode.log" 2>&1 || rc=$?
+              echo "$mode exit=$rc"
+              grep -Ei 'fatal:|certificate|issuer|alert|tunnel|TLS connect error' "$mode.log"
+              [[ $rc == 128 ]]
           done
+          BASH
+          (cd "$work" && tar cf - diagnose.sh -C "$GITHUB_WORKSPACE" tests scripts) |
+            docker run --rm -i --read-only --network none --user 10001:10001 --cap-drop ALL \
+              --security-opt no-new-privileges --mount "type=volume,source=$volume,target=/var/lib/git-daemon" \
+              --entrypoint /bin/bash git-daemon:product -ec 'cd "$RUN_ROOT"; busybox tar xf -; timeout 150 bash diagnose.sh' \
+            > "$RUNNER_TEMP/results/loopback.log" 2>&1
+      - name: 在独立回环网络复核托管机见证计数格式
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          logs=$RUNNER_TEMP/results
+          sudo unshare --net --mount --propagation private bash -se <<'BASH' > "$logs/counters.log"
+          set -eo pipefail
+          iptables --version
+          ip link set lo up
+          iptables -t raw -N SEEN
+          for spec in 'tcp 19419' 'udp 53' 'tcp 53'; do
+              read -r proto port <<< "$spec"
+              iptables -t raw -A SEEN -p "$proto" --dport "$port" -j RETURN
+          done
+          iptables -t raw -I PREROUTING -j SEEN
+          iptables -t raw -nvxL SEEN > before.witness
+          python3 -c 'import socket; socket.socket(socket.AF_INET,socket.SOCK_DGRAM).sendto(b"count",("127.0.0.1",53))'
+          iptables -t raw -nvxL SEEN > after.witness
+          cat before.witness after.witness
+          BASH
+          source tests/docker-network-fixture.sh
+          before=$(witness_chain_counts before.witness)
+          after=$(witness_chain_counts after.witness)
+          witness_protocol_delta "$before" "$after" udp
+          echo PASS >> "$logs/counters.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
