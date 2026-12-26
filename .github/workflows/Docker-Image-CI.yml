@@ -6,6 +6,10 @@ on:
         description: 验收的完整提交号
         type: string
         required: true
+      release_runner:
+        description: 复核默认分支发布流程使用的 Ubuntu 环境
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -17,8 +21,8 @@ jobs:
       github.repository == 'NEANC/GitDaemon' && github.actor == 'NEANC' &&
       github.ref == 'refs/heads/codex/full-pr2' &&
       inputs.candidate == '1ba6996af16c8c99ca93444483fff170e49f5b2e'
-    runs-on: ubuntu-latest
-    timeout-minutes: 340
+    runs-on: ${{ inputs.release_runner && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    timeout-minutes: 160
     env:
       CANDIDATE_SHA: ${{ inputs.candidate }}
     steps:
