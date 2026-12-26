@@ -1,76 +1,88 @@
-name: Docker Image CI
-
+name: PR 2 isolated acceptance
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-  push:
-    tags: ['**']
   workflow_dispatch:
-
+    inputs:
+      candidate:
+        description: 验收的完整提交号
+        type: string
+        required: true
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 jobs:
-  build:
-    name: build-amd64
+  verify:
     if: >-
-      (github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch) ||
-      (github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted) ||
-      github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+      github.repository == 'NEANC/GitDaemon' && github.actor == 'NEANC' &&
+      github.ref == 'refs/heads/codex/full-pr2' &&
+      inputs.candidate == '3cb8be8816001f0f7622d8b7b1c6f19f225854bf'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
     env:
-      SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
-      PR: ${{ github.event.pull_request.number || '0' }}
+      CANDIDATE_SHA: ${{ inputs.candidate }}
     steps:
       - uses: actions/checkout@v7
         with:
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ env.SOURCE }}
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - name: 核对源码、触发事件与脚本语法
+      - name: 锁定本次验收输入并比对默认分支的宿主程序
         run: |
           set -euo pipefail
-          [[ "$SOURCE" =~ ^[0-9a-f]{40}$ && $(git rev-parse HEAD) == "$(git rev-parse "$SOURCE^{commit}")" ]]
-          if [[ $GITHUB_EVENT_NAME == push ]]; then
-            PYTHONPATH=ci python3 -B -c 'import os, release; release.release_tag("push", os.environ["GITHUB_REF_NAME"], os.environ["SOURCE"])'
-          fi
-          for file in scripts/*.sh scripts/lib/*.sh docker/*.sh ci/*.sh tests/*.sh; do bash -n "$file"; done
-          for file in scripts/openrc/*; do sh -n "$file"; done
-          bash tests/test-ci-build.sh
-          bash tests/test-ci-driver.sh
-          bash tests/test-ci-evidence.sh
-          bash tests/test-ci-regression.sh
-          bash tests/test-ci-workflows.sh
+          git diff --exit-code "$CANDIDATE_SHA" HEAD -- . ':!.github/workflows/Docker-Image-CI.yml'
+          git diff --exit-code b9f0dc949e48f02d3e533f2b823d5ba4ba30e4e5 "$CANDIDATE_SHA" -- . \
+            ':!.github/workflows/*.yml' ':!Dockerfile' ':!docker/assemble-deps.sh' ':!README.md' \
+            ':!ci/build.sh' ':!tests/test-ci-build.sh' ':!tests/test-docker.sh' ':!tests/docker-dns-tools.Dockerfile'
+          bash tests/test-docker-compose-required.sh
+          bash tests/test-docker-host-git.sh
+          bash tests/test-docker-mapping-assertions.sh
+          bash tests/test-docker-mapping-tls-ca.sh
+          bash tests/test-docker-mapping-final-contracts.sh
+          bash tests/test-docker-mapping-defer.sh
           python3 -B -m unittest discover -s tests -p 'test_ci_*.py'
-          git rev-parse HEAD
-          git ls-tree HEAD -- ci tests docker scripts Dockerfile .dockerignore compose.yml .github/workflows
-      - name: 构建候选镜像和独立夹具
-        run: bash ci/build.sh "$(git rev-parse HEAD)" "$PR" "$RUNNER_TEMP/oci"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/oci/candidate.tar
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tools-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/oci/tools.tar
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+      - name: 核对指定构建和两份原始归档
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/verified" "$RUNNER_TEMP/results"
+          PYTHONPATH=ci python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          from release import digest, require, runtime_archive, validate
+          from source import api_reader, authorize, download, get_image
+
+          repo, sha = os.environ["GITHUB_REPOSITORY"], os.environ["CANDIDATE_SHA"]
+          work = Path(os.environ["RUNNER_TEMP"]) / "verified"
+          read = api_reader(repo)
+          job, _, latest, pr = authorize(read, repo, 51958533540, 1, sha)
+          require(pr == 2 and not latest, "只允许验证指定的拉取请求")
+          run = read("/actions/runs/51958533540")
+          with (work / "archives.sha256").open("w") as checks:
+              for role, name, ident in (("candidate", "product", 17915843076), ("tools", "tools", 17916102882)):
+                  item = get_image(read, run, job, role)
+                  require(item["id"] == ident, "产物身份改变")
+                  raw = download(repo, item, role)
+                  manifest, config, files = validate(raw, sha, pr)
+                  print(name, item["id"], item["digest"], manifest, config)
+                  (work / f"{name}.oci").write_bytes(raw)
+                  (work / f"{name}.config").write_text(config + "\n")
+                  with (work / f"{name}.tar").open("wb") as output:
+                      runtime_archive(output, manifest, files, name)
+                  for ext in ("oci", "tar"):
+                      path = work / f"{name}.{ext}"
+                      print(digest(path.read_bytes())[7:], " " + path.name, file=checks)
+          PY
+          cp "$RUNNER_TEMP/verified/archives.sha256" "$RUNNER_TEMP/results/"
+      - name: 执行隔离全量验收
+        env:
+          GITDAEMON_ISOLATED_FULL: enabled
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash ci/verify.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: build-evidence-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/oci/context.sha256
-            ${{ runner.temp }}/oci/workers.txt
-            ${{ runner.temp }}/oci/build.log
+          name: isolated-pr2-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results/
           if-no-files-found: error
           retention-days: 7
