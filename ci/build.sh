@@ -10,13 +10,20 @@ command -v newgidmap
 [[ $(df -Pk /tmp | awk 'NR==2{print $4}') -ge 5242880 ]] || exit 78
 mkdir -p "$out"
 temp=$(mktemp -d)
-pid=
+pid= daemon=
 # 即使构建失败也关闭这一轮的守护进程，不把清理错误覆盖到原始错误上。
 cleanup_builder() {
-    local rc=$? clean=0
+    local rc=$? clean=0 status=0
     if [[ -n $pid ]]; then
         kill "$pid" || clean=1
-        wait "$pid" || [[ $? == 143 ]] || clean=1
+        wait "$pid" || status=$?
+        # BuildKit 收到 TERM 后也可能返回 1，须同时核实停止原因和进程退出。
+        case $status in
+            0|143) ;;
+            1) grep -Fxq 'buildkitd: got SIGTERM/SIGINT, forcing shutdown' "$out/buildkit.log" || clean=1 ;;
+            *) clean=1 ;;
+        esac
+        if [[ -n $daemon && -d /proc/$daemon ]]; then clean=1; fi
     fi
     rm -rf -- "$temp" || clean=1
     if (( rc == 0 && clean != 0 )); then rc=80; fi
