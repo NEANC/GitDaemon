@@ -333,7 +333,7 @@ docker compose up -d
 
 ### 自动构建与发布
 
-[构建工作流](.github/workflows/Docker-Image-CI.yml) 在托管的 `ubuntu-22.04` x64 运行器中检出精确提交，使用 RootlessKit、slirp4netns 和 BuildKit 导出 `linux/amd64` 产品与独立 DNS 工具镜像。构建器必须具备非特权用户命名空间、从属 UID/GID 映射和至少 5 GiB 可用空间。能力不足会终止构建。普通分支推送和定时任务不触发该流程。
+[构建工作流](.github/workflows/Docker-Image-CI.yml) 在托管的 `ubuntu-latest` x64 运行器中检出精确提交，使用 RootlessKit、slirp4netns 和 BuildKit 导出 `linux/amd64` 产品与独立 DNS 工具镜像。构建器必须具备非特权用户命名空间、从属 UID/GID 映射和至少 5 GiB 可用空间。能力不足会终止构建。普通分支推送和定时任务不触发该流程。
 
 | 事件 | 发布标签 | 更新 `latest` |
 | --- | --- | --- |
