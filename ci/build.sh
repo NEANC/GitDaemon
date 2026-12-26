@@ -28,20 +28,26 @@ unset DOCKER_HOST DOCKER_CONTEXT GITHUB_TOKEN GH_TOKEN
 mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR" "$DOCKER_CONFIG" "$temp/context" "$temp/recipe"
 git archive "$sha" -- Dockerfile .dockerignore scripts docker | tar xf - -C "$temp/context"
 (cd "$temp/context" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > "$out/context.sha256"
-# 按固定 SHA-256 引导工具，下载校验完成后才解包。
+# 下载构建工具并在使用前核对固定摘要。
+download_tool() {
+    local url=$1 checksum=$2 dest=$3
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 "$url" -o "$dest"
+    printf '%s  %s\n' "$checksum" "$dest" | sha256sum -c -
+}
+# 只解包已校验的构建工具。
 install_archive() {
-    local url=$1 checksum=$2
-    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 "$url" -o "$temp/tool.tgz"
-    printf '%s  %s\n' "$checksum" "$temp/tool.tgz" | sha256sum -c -
+    download_tool "$1" "$2" "$temp/tool.tgz"
     tar -xzf "$temp/tool.tgz" -C "$temp"
 }
 install_archive https://github.com/moby/buildkit/releases/download/v0.35.2/buildkit-v0.35.2.linux-amd64.tar.gz 4c4f173e211d644cc02b04f6af5701d570888edcc28509e2b2835fa1cff49b67
 install_archive https://github.com/rootless-containers/rootlesskit/releases/download/v3.4.0/rootlesskit-x86_64.tar.gz 1a0a0f65c557f0a4af408e2843b9d6ffbef7a14b31b97e8a0d1c42a8339a736a
+download_tool https://github.com/rootless-containers/slirp4netns/releases/download/v1.3.8/slirp4netns-x86_64 ceb1be636223078d3f7bac59ac65dc316b4d8b04291ba2781553c52b8199309a "$temp/bin/slirp4netns"
+chmod 700 "$temp/bin/slirp4netns"
 export PATH=$temp/bin:$temp:$PATH
 buildkitd --version
 rootlesskit --version
 export BUILDKIT_HOST=unix://$XDG_RUNTIME_DIR/buildkit.sock
-rootlesskit --state-dir="$temp/state" --net=gvisor-tap-vsock --copy-up=/etc --disable-host-loopback \
+rootlesskit --state-dir="$temp/state" --net=slirp4netns --copy-up=/etc --disable-host-loopback \
     buildkitd --addr "$BUILDKIT_HOST" --oci-worker-snapshotter=native --containerd-worker=false \
     > "$out/buildkit.log" 2>&1 &
 pid=$!
