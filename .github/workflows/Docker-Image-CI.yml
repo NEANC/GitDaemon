@@ -20,9 +20,9 @@ jobs:
     if: >-
       github.repository == 'NEANC/GitDaemon' && github.actor == 'NEANC' &&
       github.ref == 'refs/heads/codex/full-pr2' &&
-      inputs.candidate == '1ba6996af16c8c99ca93444483fff170e49f5b2e'
+      inputs.candidate == '7af2e2c1185384e0476a7e6a216406f989b17193'
     runs-on: ${{ inputs.release_runner && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 160
+    timeout-minutes: 138
     env:
       CANDIDATE_SHA: ${{ inputs.candidate }}
     steps:
@@ -47,7 +47,10 @@ jobs:
             ':!tests/test-docker-mapping-isolation-evidence.sh' \
             ':!tests/test-docker-mapping-probe-egress.sh' \
             ':!tests/test-docker-mapping-upstream-ca.sh' \
+            ':!tests/docker-network-fixture.sh' \
+            ':!tests/test-docker-mapping-receipts.sh' \
             ':!tests/test-docker-validation-carrier.sh'
+          bash tests/test-docker-mapping-receipts.sh
           bash tests/test-docker-compose-required.sh
           bash tests/test-docker-host-git.sh
           bash tests/test-docker-mapping-assertions.sh
@@ -76,11 +79,11 @@ jobs:
           repo, sha = os.environ["GITHUB_REPOSITORY"], os.environ["CANDIDATE_SHA"]
           work = Path(os.environ["RUNNER_TEMP"]) / "verified"
           read = api_reader(repo)
-          job, _, latest, pr = authorize(read, repo, 51978438135, 1, sha)
+          job, _, latest, pr = authorize(read, repo, 52005027052, 1, sha)
           require(pr == 2 and not latest, "只允许验证指定的拉取请求")
-          run = read("/actions/runs/51978438135")
+          run = read("/actions/runs/52005027052")
           with (work / "archives.sha256").open("w") as checks:
-              for role, name, ident in (("candidate", "product", 17923881760), ("tools", "tools", 17923499557)):
+              for role, name, ident in (("candidate", "product", 17934551473), ("tools", "tools", 17934540812)):
                   item = get_image(read, run, job, role)
                   require(item["id"] == ident, "产物身份改变")
                   raw = download(repo, item, role)
