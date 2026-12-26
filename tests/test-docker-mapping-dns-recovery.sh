@@ -44,10 +44,17 @@ mapping_fixture_docker() {
             ;;
         *'curl '*'http://github.com/') printf 'curl: (6) Could not resolve host: github.com\n' >&2; return 6 ;;
         *'curl '*'http://gm-proxy/') printf '* Trying %s:80...\ncurl: (28) Connection timed out\n' "$MP_X" >&2; return 28 ;;
+        *'inspect -f {{.Id}} product') printf '%064d\n' 1 ;;
+        *'inspect -f {{.HostConfig.NetworkMode}}'*) printf 'container:%064d|true|%s\n' 1 "$MAPPING_TOOLS_IMAGE" ;;
         *'inspect -f'* ) printf 'id-dns\n' ;;
     esac
 }
-mapping_fixture_run() { printf '%s\n' "$*" >> "$WORK/created.calls"; printf 'new-dns\n'; }
+# 记录重建的解析服务与共享产品网络的临时查询容器。
+mapping_fixture_run() { printf '%s\n' "$*" >> "$WORK/created.calls"; printf 'new-%s\n' "$2"; }
+# 对照模拟容器的角色核验身份。
+resource_verify_object() {
+    [[ $4 == dns-client && $2 == new-dns-client ]] || [[ $4 == product && $2 == "$(printf '%064d' 1)" ]]
+}
 resource_remove() { printf '%s\n' "$*" >> "$WORK/removed.calls"; }
 
 dns_rebuild_and_restore() {
@@ -59,7 +66,8 @@ dns_rebuild_and_restore() {
     MAPPING_DNS_FAKE_HOST='' MAPPING_DNS_FAKE_IP=''
     mapping_scenario_dns_restore fallback mapping-fallback "$dir" || rc=$?
     [[ $rc == 0 ]] || return 1
-    [[ $(wc -l < "$WORK/removed.calls") == 2 && $(wc -l < "$WORK/created.calls") == 2 ]] || return 1
+    [[ $(grep -c 'container id-dns$' "$WORK/removed.calls") == 2 && $(grep -c ' dns ' "$WORK/created.calls") == 2 ]] || return 1
+    [[ $(grep -c 'container new-dns-client$' "$WORK/removed.calls") == 5 && $(grep -c ' dns-client ' "$WORK/created.calls") == 5 ]] || return 1
     [[ $(wc -l < "$WORK/docker.calls") -ge 8 ]] || return 1
     [[ -f $dir/dns.restore && -f $dir/dns-rebuild-upstream.tsv && -f $dir/dns-rebuild-nxdomain.tsv ]]
 }
@@ -255,7 +263,8 @@ missing_invalid_require_real_judge() {
     printf '128\n' > "$dir/head.exit"
     printf '0\n' > "$dir/upstream.before"
     printf '0\n' > "$dir/upstream.after"
-    : > "$dir/connect.log"
+    : > "$dir/connect.before"
+    printf 'authority=github.com:443\tmode=reject\tdial_target=-\n' > "$dir/connect.log"
     printf 'github.com\tA\tNXDOMAIN\ngithub.com\tAAAA\tNXDOMAIN\ngm-proxy\tA\t%s\n' "$MP_X" > "$dir/dns.txt"
     for case_name in missing-map invalid-map; do
         printf 'run_id\t%s\nscenario\tmapping-fallback-%s\ngeneration\t%s\nnetwork_id\tid\nimage_id\timage\nprofile_sha256\thash\ninput_sha256\thash\nmanifest_sha256\thash\nunique_commit\tabc\n' "$MP_RUN_ID" "$case_name" "$MAPPING_ASSERT_GENERATION" > "$dir/identity.tsv"
