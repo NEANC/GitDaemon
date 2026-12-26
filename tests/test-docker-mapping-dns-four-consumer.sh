@@ -24,7 +24,9 @@ write_evidence() {
     cp "$dir/head.expected" "$dir/head.actual"
     printf '0\n' > "$dir/fsck.exit"
     printf '0\n' > "$dir/sync.exit"
-    printf '传输失败：直连加动态地址映射\n%s\n' "$MAPPING_ASSERT_MARK_SYSTEM" > "$dir/sync.log"
+    local reason='无地址快照，使用系统 DNS'
+    if [[ $case_name == unreachable-map-system ]]; then reason='传输失败：直连加动态地址映射'; fi
+    printf '%s\n%s\n' "$reason" "$MAPPING_ASSERT_MARK_SYSTEM" > "$dir/sync.log"
     printf 'github.com\tA\t140.82.112.11\ngithub.com\tAAAA\tNXDOMAIN\ngm-proxy\tA\t140.82.112.12\n' > "$dir/dns.txt"
     printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr aa; QUERY: 1, ANSWER: 1\ngithub.com. 0 IN A 140.82.112.11\n;; SERVER: 140.82.112.13#53\n' > "$dir/dig-github.com-A.txt"
     printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\n;; flags: qr aa; QUERY: 1, ANSWER: 0\n;; SERVER: 140.82.112.13#53\n' > "$dir/dig-github.com-AAAA.txt"
