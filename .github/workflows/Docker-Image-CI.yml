@@ -111,7 +111,7 @@ jobs:
           (cd "$work" && tar cf - diagnose.sh -C "$GITHUB_WORKSPACE" tests scripts) |
             docker run --rm -i --read-only --network none --user 10001:10001 --cap-drop ALL \
               --security-opt no-new-privileges --mount "type=volume,source=$volume,target=/var/lib/git-daemon" \
-              --entrypoint /bin/bash git-daemon:product -ec 'cd "$RUN_ROOT"; busybox tar xf -; timeout 150 bash diagnose.sh' \
+              --entrypoint /bin/bash git-daemon:product -ec 'cd "$RUN_ROOT"; busybox tar xf -; mv diagnose.sh tests/; timeout 150 bash tests/diagnose.sh' \
             > "$RUNNER_TEMP/results/loopback.log" 2>&1
       - name: 在独立回环网络复核托管机见证计数格式
         if: always() && !cancelled()
