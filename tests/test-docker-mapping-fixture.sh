@@ -416,14 +416,14 @@ runner_prepares_before_ready() {
     mapping_fixture_docker() { prepare_docker "$@"; }
     resource_docker() { prepare_docker "$@"; }
     network_control() {
-        [[ -f $PREP_DIR/evidence/mapping-evidence-volume.txt ]] || return 65
+        [[ -f $PREP_DIR/evidence/mapping-evidence-volume-generation-1.txt ]] || return 65
         resource_crosscheck "$PREP_DIR/resources" || return 65
         printf '%s\n' "$*" >> "$PREP_DIR/ready.calls"
         MAPPING_ACK_GENERATION=generation-1
     }
     mapping_prepare "$profile" mapping-fallback product tools || return 1
     net=$(mapping_network_id_load) || return 1
-    [[ -f $control/resources/ledger.tsv && -f $control/evidence/mapping-evidence-volume.txt ]] || return 1
+    [[ -f $control/resources/ledger.tsv && -f $control/evidence/mapping-evidence-volume-generation-1.txt ]] || return 1
     grep -q $'register\tvolume\tgm-mtest-mapping-evidence\t' "$control/resources/ledger.tsv" || return 1
     witness_id=$(awk -F '\t' '$2 == "register" && $3 == "container" && $7 == "witness" {print $4}' "$control/resources/ledger.tsv")
     [[ $witness_id =~ ^[0-9a-f]{64}$ ]] || return 1
@@ -445,7 +445,7 @@ runner_prepares_before_ready() {
         rc=$?
     fi
     [[ $rc == 80 && ! -e $PREP_DIR/ready.calls ]] || return 1
-    [[ ! -e $PREP_DIR/evidence/mapping-evidence-volume.txt ]] || return 1
+    [[ ! -e $PREP_DIR/evidence/mapping-evidence-volume-generation-1.txt ]] || return 1
 }
 
 networked_start_requires_generation_ack() {
@@ -773,19 +773,23 @@ mapping_network_create_registers() {
 mapping_isolation_check_behavior() {
     local base=$WORK/profile/base.tsv failed=0 scratch
     scratch=$(mktemp -d)
-    IT_EVIDENCE_DIR=$scratch
-    MP_WITNESS_CALIBRATED=1
+    IT_EVIDENCE_DIR=$scratch IT_CONTROL_DIR=$scratch/control
+    mkdir -p "$IT_CONTROL_DIR"
+    MP_WITNESS_CALIBRATED=1 MAPPING_ASSERT_CALIBRATED_GENERATION=gen1 MAPPING_ASSERT_GENERATION=gen1 MP_NETWORK_ID=netid-abc
     ISOLATION_BRIDGE=mmtest
-    network_control() {
+    mapping_control_request() {
+        [[ $1 == mapping-snapshot && $2 == gen1 && $3 == netid-abc && $4 == "$MP_PROFILE_SHA256" ]] || return 65
         CONTROL_SEQ=$((CONTROL_SEQ + 1))
         write_mapping_snapshot_base "$scratch/mapping-snapshot-$CONTROL_SEQ.rules" "$((CONTROL_SEQ * 10))" "$ISOLATION_BRIDGE"
         {
             printf '0 0 RETURN tcp -- * * 0.0.0.0/0 0.0.0.0/0 tcp dpt:19419\n'
+            printf '0 0 RETURN tcp -- * * 0.0.0.0/0 0.0.0.0/0 tcp dpt:19420\n'
             printf '0 0 RETURN udp -- * * 0.0.0.0/0 0.0.0.0/0 udp dpt:53\n'
             printf '0 0 RETURN tcp -- * * 0.0.0.0/0 0.0.0.0/0 tcp dpt:53\n'
         } > "$scratch/mapping-snapshot-$CONTROL_SEQ.witness"
     }
     mapping_probe_egress() { return 0; }
+    mapping_profile_load "$base" || return 1
     CONTROL_SEQ=0
     mapping_isolation_check product-id gen1 "$base" || { printf 'valid isolation rejected\n'; failed=1; }
     # 桥名核验失败：DROP 规则的桥不是冻结桥 m$RUN，计数解析必须拒绝。

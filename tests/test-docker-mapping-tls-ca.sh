@@ -54,7 +54,9 @@ wrong_proxy_ca_uses_product_8443_and_recovers() {
     [[ $(wc -l < "$dir/connect.recovered") == 2 ]] || return 1
     [[ $(wc -l < "$dir/calls") == 3 ]] || return 1
     ! grep -Eq '8444|--insecure|--proxy-insecure' "$dir/calls" || return 1
-    [[ $(mapping_scenario_gitconfig_content) == *'proxySSLCAInfo = /ca/proxy-ca.crt'* ]] || return 1
+    [[ $(grep -Fc 'GIT_PROXY_SSL_CAINFO=/ca/proxy-ca.crt' "$dir/calls") == 3 ]] || return 1
+    [[ $(grep -Fc 'GIT_SSL_CAINFO=/ca/upstream-ca.crt' "$dir/calls") == 3 ]] || return 1
+    ! grep -q 'GIT_CONFIG_GLOBAL=' "$dir/calls" || return 1
     grep -Fq 'git-mirror-sync.sh' "$dir/calls" || return 1
     grep -Fq 'PROXY_URL=https://gm-proxy:8443' "$dir/calls"
 }

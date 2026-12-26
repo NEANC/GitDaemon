@@ -144,6 +144,33 @@ ENABLE_HOSTS_UPDATE=no
 
 轮换或撤销凭据需要同步处理环境来源、卷内 `GITHUB_TOKEN_FILE` 配置及对应凭据文件，再重建容器刷新运行期来源记录；仅传空值或删除文件并不等于完成撤销。
 
+#### 离线导入 Token 和初始地址快照
+
+先停止同卷实例。首次部署可直接创建命名卷。以下 Bash 示例从标准输入读取本机受保护的文件，不挂载宿主路径。只使用公开仓库时可以省略 Token 导入和 `GITHUB_TOKEN_FILE` 设置。只使用系统 DNS 时也可省略快照导入。
+
+```bash
+(
+  set -eu
+  docker compose stop git-daemon
+  docker volume create git-daemon-data >/dev/null
+  # 使用交付镜像内的固定入口，在禁止联网的一次性容器中写入命名卷。
+  import_data() {
+    docker run --rm -i --network none --read-only --user 10001:10001 \
+      --cap-drop ALL --security-opt no-new-privileges:true \
+      --mount type=volume,source=git-daemon-data,target=/var/lib/git-daemon \
+      --entrypoint /usr/local/lib/git-mirror/git-daemon-config.sh \
+      "ghcr.io/neanc/git-daemon:${IMAGE_TAG:?请先设置已验证的标签}" "$1"
+  }
+  import_data --import-token < "${TOKEN_INPUT:?请指定单行凭据文件路径}"
+  import_data --import-hosts < "${HOSTS_INPUT:?请指定地址列表文件路径}"
+  unset GITHUB_TOKEN
+  export GITHUB_TOKEN_FILE=/var/lib/git-daemon/secrets/github-token
+  docker compose up -d --force-recreate git-daemon
+)
+```
+
+导入器持有容器锁和实例锁。锁忙时返回 `75`，应确认原实例已停止。Token 只能有一行可打印的非空格 ASCII 字符，含末尾可选换行总计不超过 4096 字节。快照从 `IP github.com` 记录中过滤有效公网地址，至少保留一条，再生成 `hosts/github-hosts.snapshot`。输入校验失败时保留原文件。下次重建仍需提供相同的 `GITHUB_TOKEN_FILE` 路径，或把该路径写入卷内配置。
+
 上游按可用条件依次尝试配置的 HTTPS 代理、卷内地址映射、系统 DNS；非代理尝试显式清除代理影响。地址快照只接受白名单 `github.com` 的合法公网地址并保留 TLS 校验，不代表配置后必然连通，也不代表真实 mapping 链路已经通过验收。
 
 ## docker run 部署
@@ -304,6 +331,22 @@ docker compose up -d
 
 Dockerfile 基于固定 Alpine manifest 组装依赖，所有 `RUN` 前均设置 UID/GID `10001:10001`，最终镜像来自 `scratch`；当前基础摘要对应 `linux/amd64`，不要据此承诺多架构可用。精确部署可在部署配置中将完整 `image` 替换为已核实的 `ghcr.io/neanc/git-daemon@sha256:...`；不能直接把摘要填进只拼接标签的 `IMAGE_TAG`。
 
+### 自动构建与发布
+
+[构建工作流](.github/workflows/Docker-Image-CI.yml) 在托管的 `ubuntu-22.04` x64 运行器中检出精确提交，使用 RootlessKit、slirp4netns 和 BuildKit 导出 `linux/amd64` 产品与独立 DNS 工具镜像。构建器必须具备非特权用户命名空间、从属 UID/GID 映射和至少 5 GiB 可用空间。能力不足会终止构建。普通分支推送和定时任务不触发该流程。
+
+| 事件 | 发布标签 | 更新 `latest` |
+| --- | --- | --- |
+| 面向默认分支的 PR 打开、更新或重新打开 | `pr-编号-提交前7位`，仅限隔离验证 | 否 |
+| 非删除的 Git 标签推送 | 合法的原标签名 | 正式标签读回摘要一致后更新 |
+| 手动运行，含手动选择标签 | 实际提交前 7 位 | 否 |
+
+[验证与发布工作流](.github/workflows/Docker-PR-Publish.yml) 必须先进入仓库默认分支。管理员需配置 Actions、GHCR 包写入权限及 fork 审批策略。只有确认允许在一次性托管验证机上用管理员权限创建本轮用户、网络命名空间和私有 Docker 守护进程后，才将仓库变量 `GITDAEMON_ISOLATED_FULL` 设为 `enabled`。未启用或缺少必要权限时不发布。该设置不授权自托管机或局域网中转。
+
+验证器从 GitHub API 核对来源、作业、提交、当前 PR 或标签、产物 ID 和摘要。候选的构建工作流、`ci/`、`tests/`、`docker/`、Dockerfile、Compose 与构建过滤规则须与受信任版本一致。涉及这些文件的更新须先进入默认分支，之后重新触发完整验证。缺少唯一关联、PR 已关闭或标签已移动都会阻止发布。构建和验证证据保留 7 天，每个候选或工具归档限制为 160 MiB。
+
+仅发布作业具有 `packages: write`。它重新下载同一产物，复核身份和摘要后用 `regctl` 复制至 `ghcr.io/<小写所有者>/git-daemon`。同名标签只允许相同完整提交刷新，查询失败或短哈希冲突时禁止覆盖。正式标签成功而 `latest` 失败时，先核对两个远端摘要再重试。实际可用性以成功运行记录及 GHCR 读回摘要为准。
+
 ## 安全限制
 
 - 容器固定使用 `10001:10001`，禁止 root 运行。
@@ -313,6 +356,8 @@ Dockerfile 基于固定 Alpine manifest 组装依赖，所有 `RUN` 前均设置
 - 根文件系统只读。
 - 不使用 `privileged`、宿主机 PID 命名空间、宿主机网络命名空间或 Docker socket。
 - 不安装 SSH 客户端或服务端，不支持 SSH 回退和 SSH 私钥。
+- 迁移时移除 `--ssh`、`--ssh-key`、`ENABLE_SSH`、`SSH_KEY`、`SSH_AUTH_SOCK` 和 `SSH_AGENT_PID`。脚本检测到这些旧参数或变量会拒绝运行，不会删除历史密钥。
+- 已有镜像仓库的 `origin` 必须只解析到对应的 `https://github.com/owner/repo.git`。目标或协议不符时在修改引用规则前停止同步。同步进程忽略用户和系统 Git 配置，禁止通过其他传输协议拉取。迁移前备份原卷并检查旧仓库的来源和本地配置。
 - 不使用宿主机路径 bind mount。
 - 不把 GitHub Token 写入镜像、Git URL、命令参数或普通日志。
 - GitHub 地址数据只作为数据解析，不执行远端响应内容。
@@ -465,7 +510,31 @@ docker compose config --quiet
 
 `IMAGE_TAG` 须已设置。Compose 渲染成功不验证容器启动、卷权限、端口可达或 Git 引用；上述回归包含静态检查和桩边界测试，不能整体称为容器实机验收。
 
-实机网络验收必须经过 [docker-network-guard.sh](tests/docker-network-guard.sh)，不能直接运行内部集成脚本或手工设置 `IT_NETWORK_GUARD_READY=1` 冒充 guard。当前 guard 仅面向已授权的 `192.168.10.9` 宿主，外层管理员负责专属隔离规则，业务与 Docker 构建、运行及资源删除使用非 root 用户 `gmtest`；容器保持 UID/GID `10001:10001`、只读根、丢弃 capabilities 与命名卷约束。
+实机网络验收必须经过 [网络守卫](tests/docker-network-guard.sh)。禁止直接设置 `IT_NETWORK_GUARD_READY=1` 绕过守卫。定向检查沿用已授权宿主，`full` 通过独立网络、挂载命名空间和私有 Docker 守护进程执行。外层管理员管理隔离环境，业务用户为 `gmtest`，产品容器保持 `10001:10001`、只读根和最小权限。
+
+在隔离测试机上先导入已核验的候选镜像，再用完整本地镜像 ID 运行以下三项检查。它们各自创建临时命名卷，使用只读根文件系统和 UID/GID `10001:10001`，禁用外部网络。任一检查或清理失败都应停止验收。
+
+```bash
+set -e
+read -r -p '请输入已导入的候选镜像引用：' candidate
+id=$(docker image inspect --format '{{.Id}}' "$candidate")
+bash tests/test-ci-import.sh "$id"
+bash tests/test-ci-restore.sh "$id"
+bash ci/regression.sh "$id"
+```
+
+[导入检查](tests/test-ci-import.sh) 复核凭据权限、无效快照保留和锁互斥。[恢复演练](tests/test-ci-restore.sh) 在断网环境中创建测试仓库，停机后将整卷归档传入另一新卷，比较两次启动的 HEAD，并验证 `fsck`、克隆和拒绝推送。演练只使用临时测试数据，生产备份仍需单独做恢复验证。
+
+[断网回归](ci/regression.sh) 从候选程序层取出脚本，执行 `--static-only`，覆盖脚本行为和容器静态检查。完整网络验收必须另行成功。已授权的隔离测试机可用以下命令重放本轮冻结输入。
+
+```bash
+# 由外层管理员在 root 拥有的冻结源码目录中执行，目录内应有 input-git-state.txt。
+# 预先准备 gmtest 用户、可用的 Git 工具树及包含 manifest.json 的两个单镜像归档。
+IT_HOST_TOOLS=/opt/gitdaemon-host-tools bash ci/full.sh \
+  check01 /var/lib/validation/product.tar /var/lib/validation/tools.tar
+```
+
+每轮使用不重复的 1 至 10 位字母、数字或连字符标识。检查 `/var/lib/gitdaemon-validation/<标识>/evidence/` 下的 `run.log`、`guard-final.tsv` 和 `control/` 内的负例矩阵、载体清理结果及 `mapping-full-summary.tsv`。保留外层退出码和归档摘要。宿主盘点含容器配置，不应公开上传。
 
 先固定提交、源码目录及对应产品和工具镜像，再在该授权宿主通过 guard 选择 `o1` 或 `startup`，例如（路径、镜像和唯一运行 ID 必须替换为本次实际值，证据目录必须尚不存在且不能位于 `/tmp` 或 `/var/tmp`）：
 
@@ -480,8 +549,8 @@ bash tests/docker-network-guard.sh \
   --tools-image gm-r2-tools:20261007
 ```
 
-`startup` 使用独立运行 ID 和证据目录另行执行；`probe` 仅校准网络边界，不能替代业务验收。当前 guard 支持 `probe/o1/startup/full`，不提供 `c2` 模式；内部 `IT_FILTER=c2` 的六个停止场景不能作为绕过 guard 的理由。不可通过重跑 `full` 冒充定向筛选，也不应为消除 mapping 延期擅自新增 NAT。guard 前置条件不满足时应报告阻塞或跳过。
+`startup` 使用独立运行 ID 和证据目录另行执行；`probe` 仅校准网络边界，不能替代业务验收。定向停止检查使用守卫的 `--mode c2`，覆盖三类任务的 TERM 和 INT。仅运行定向场景不能宣称全量通过。
 
 报告应分别记录固定提交与镜像 ID、环境、执行入口、外层退出码、`PRIMARY_EXIT`、`CLEANUP_EXIT`、失败、跳过与延期项目，并确认本轮标签资源已清空。Docker 不可用时集成入口可返回 `77`，属于跳过而非通过；缺失 Compose 也不能宣称其编排已验证。使用 `IT_FILTER` 只运行部分场景时，不得报告全套通过；保留隔离或清理失败也不能报告完整通过。
 
-**真实 mapping 成功验证不能被静态接线、日志出现 mapping、系统 DNS 回退成功或延期计数替代。** `IT_DEFER_MAPPING=1` 会显式输出 `DEFER` 并累计延期，相关 NAT 与真实 mapping 成功断言仍未验收。没有真实执行证据时，只报告已完成的文档或静态检查，不承诺 CI、代理、映射或容器集成通过。
+全量验收拒绝 `IT_DEFER_MAPPING=1`。必须分别验证代理拒绝后的映射成功、非代理映射直连、系统 DNS 回退及直连、DNS 和 TLS 负例、网络隔离。失败、跳过、延期、缺少证据、资源残留或宿主状态变化都会阻止发布。

@@ -52,6 +52,7 @@ check_probe() (
                 case "$mode" in
                     ok|security-true|wrong-timeout) printf ';; communications error to %s#53: timed out\n;; no servers could be reached\n' "$([[ $mode == wrong-timeout ]] && printf 1.2.3.4 || printf 172.30.244.53)"; return 9 ;;
                     exec) printf 'dig: command not found\n' >&2; return 127 ;;
+                    daemon-error) printf 'Error response from daemon: communications error to 172.30.244.53#53: timed out; no servers could be reached\n'; return 9 ;;
                     malformed) printf 'unexpected\n'; return 9 ;;
                     response|wrong-server|bare-response|bad-rcode|dig-error)
                         [[ $mode == bare-response ]] || printf ';; SERVER: %s#53(172.30.244.53)\n' "$([[ $mode == wrong-server ]] && printf 1.2.3.4 || printf 172.30.244.53)"
@@ -86,7 +87,7 @@ check_probe() (
 )
 
 failed=0
-for spec in 'ok 0' 'security-true 0' 'security-false 80' 'exec 80' 'identity 80' 'unsafe 80' 'caps 80' 'privilege 80' 'uid 80' 'malformed 80' 'response 1' 'bare-response 80' 'wrong-server 80' 'bad-rcode 80' 'dig-error 80' 'wrong-timeout 80' 'start-fail 80' 'create-fail 80' 'uncertain 80' 'drift 80'; do
+for spec in 'ok 0' 'security-true 0' 'security-false 80' 'exec 80' 'identity 80' 'unsafe 80' 'caps 80' 'privilege 80' 'uid 80' 'malformed 80' 'response 1' 'bare-response 80' 'wrong-server 80' 'bad-rcode 80' 'dig-error 80' 'daemon-error 80' 'wrong-timeout 80' 'start-fail 80' 'create-fail 80' 'uncertain 80' 'drift 80'; do
     rm -rf "$WORK/ledger" "$WORK/removed" "$WORK/notice" "$WORK/started"
     : > "$WORK/create"; : > "$WORK/docker"
     if check_probe $spec; then printf '%s PASS\n' "$spec"; else printf '%s FAIL\n' "$spec"; failed=1; fi

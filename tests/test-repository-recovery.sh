@@ -53,6 +53,35 @@ test_missing_and_corrupt_object() {
     done
 }
 
+test_unpacked_header_path_is_corruption() {
+    setup_repo unpacked-header || return 1
+    mkdir -p "$DIR/objects/aa" || return 1
+    printf 'broken' > "$DIR/objects/aa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || return 1
+    gm_repo_check_locked owner/repo "$DIR" RESULT || return 1
+    [[ ${RESULT[health]} == corrupt && ${RESULT[reason]} == object_damage && ${RESULT[raw_status]} == 1 ]] || return 1
+    if gm_repo_publish_locked owner/repo 1; then return 1; fi
+    [[ ! -e $DIR/git-daemon-export-ok ]]
+}
+
+test_unpacked_header_path_with_unknown_line_is_rejected() {
+    setup_repo unpacked-header-unknown || return 1
+    mkdir -p "$DIR/objects/aa" || return 1
+    printf 'broken' > "$DIR/objects/aa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || return 1
+    git() {
+        if [[ $* == *'fsck --full'* ]]; then
+            command git "$@"
+            local status=$?
+            printf 'unrecognized diagnostic\n'
+            return "$status"
+        fi
+        command git "$@"
+    }
+    gm_repo_check_locked owner/repo "$DIR" RESULT || return 1
+    [[ ${RESULT[health]} == recovery_required && ${RESULT[reason]} == check_failed && ${RESULT[raw_status]} == 1 ]] || return 1
+    if gm_repo_publish_locked owner/repo 1; then return 1; fi
+    [[ ! -e $DIR/git-daemon-export-ok ]]
+}
+
 # 非 root 下不可读对象不得被误认成已确认损坏。
 test_permission_is_not_corruption() {
     (( EUID != 0 )) || { printf '需要非 root Linux\n'; return 1; }
@@ -177,13 +206,13 @@ setup_replacement() {
     GM_TRANSPORT_SEQUENCE=(system)
     UPSTREAM=$RUN_ROOT/upstream.git
     git clone -q --bare --no-local "$DIR" "$UPSTREAM" || return 1
+    # 地址预检读取原始 GitHub URL，仅在真实传输边界接入本地裸库。
     git() {
-        local -a args=("$@")
-        local index
-        for index in "${!args[@]}"; do
-            if [[ ${args[$index]} == https://github.com/owner/repo.git ]]; then args[$index]=$UPSTREAM; fi
-        done
-        command git "${args[@]}"
+        if [[ " $* " == *' fetch '* || " $* " == *' ls-remote '* ]]; then
+            GIT_ALLOW_PROTOCOL=file command git -c "url.file://$UPSTREAM.insteadOf=https://github.com/owner/repo.git" "$@"
+        else
+            command git "$@"
+        fi
     }
     local oid
     oid=$(git --git-dir="$DIR" rev-parse HEAD) || return 1
@@ -538,7 +567,7 @@ test_healthy_config_change_published_restart() {
     [[ ! -e $RUN_ROOT/quarantine/$operation/repo.git && ! -e $RUN_ROOT/staging/$operation/repo.git ]]
 }
 
-for test in ${GM_RECOVERY_TESTS:-test_healthy_and_dangling test_missing_and_corrupt_object test_permission_is_not_corruption test_stale_generation_cannot_publish test_publish_commit_failure_revokes_export test_publish_directory_sync_is_unsafe test_incomplete_and_empty test_unknown_and_interrupted test_revoke_failure_is_unsafe test_replica_replaced test_restart_each_replace_phase test_alias_transition_requires_journal test_live_reader_defers_move test_failed_candidate_keeps_old test_cleanup_failure_keeps_new test_old_published_needs_current_fsck test_scan_failure_blocks_cleanup test_cleanup_checks_durable_boot test_candidate_rejects_sharing_and_scope test_replacement_rename_windows test_candidate_empty_and_selected test_candidate_creation_window test_second_replacement_after_completion test_missing_old_requires_journal_without_aliases test_alias_pending_before_record test_replacement_after_config_change test_healthy_config_change_published_restart}; do
+for test in ${GM_RECOVERY_TESTS:-test_healthy_and_dangling test_missing_and_corrupt_object test_unpacked_header_path_is_corruption test_unpacked_header_path_with_unknown_line_is_rejected test_permission_is_not_corruption test_stale_generation_cannot_publish test_publish_commit_failure_revokes_export test_publish_directory_sync_is_unsafe test_incomplete_and_empty test_unknown_and_interrupted test_revoke_failure_is_unsafe test_replica_replaced test_restart_each_replace_phase test_alias_transition_requires_journal test_live_reader_defers_move test_failed_candidate_keeps_old test_cleanup_failure_keeps_new test_old_published_needs_current_fsck test_scan_failure_blocks_cleanup test_cleanup_checks_durable_boot test_candidate_rejects_sharing_and_scope test_replacement_rename_windows test_candidate_empty_and_selected test_candidate_creation_window test_second_replacement_after_completion test_missing_old_requires_journal_without_aliases test_alias_pending_before_record test_replacement_after_config_change test_healthy_config_change_published_restart}; do
     CHECKS=$((CHECKS+1))
     if (declare -A STATE=() RESULT=(); declare -F gm_repo_check_locked >/dev/null && "$test"); then
         printf '[PASS] %s\n' "$test"

@@ -56,6 +56,7 @@ lifecycle_docker() {
                 *'com.docker.network.bridge.name'*) printf 'mmtest\n' ;;
                 *gitdaemon.run*) cut -f1-3 "$CASE_DIR/objects/$id" ;;
                 *'.CreatedAt'*'.Driver'*'.Mountpoint'*) printf 'created|local|/contract/%s|labels\n' "$id" ;;
+                *'range .Mounts'*'.Destination'*) printf 'gm-mtest-mapping-evidence|/ev|true\n' ;;
                 '{{json .Mounts}}') printf '[{"Destination":"/ev","RW":true}]\n' ;;
                 '{{.State.Running}}') [[ -f $CASE_DIR/running/$id ]] && printf 'true\n' ;;
                 *) cat "$CASE_DIR/objects/$id" ;;
@@ -83,7 +84,7 @@ lifecycle_docker() {
             case "$role" in
                 evidence-image-check) printf '10001:10001\n' ;;
                 evidence-init) printf 'owner=10001:10001\n' ;;
-                evidence-verify) printf 'owner=10001:10001\nwrite=PASS\nfifo=PASS\n' ;;
+                evidence-verify) printf 'payload-append\nowner=10001:10001\nwrite=PASS\nfifo=PASS\n' ;;
             esac ;;
         exec)
             name=$1; shift

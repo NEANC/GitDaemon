@@ -66,6 +66,19 @@ for name in baseline.before baseline.after upstream.baseline.before upstream.bas
     check 80
     mv "$WORK/$name.saved" "$WORK/$name"
 done
+for name in cert key; do
+    for phase in original wrong restored; do
+        cp "$WORK/$name.$phase" "$WORK/$name.$phase.saved"
+        printf 'not-a-sha256\n' > "$WORK/$name.$phase"
+        check 1
+        mv "$WORK/$name.$phase.saved" "$WORK/$name.$phase"
+        check 0
+        mv "$WORK/$name.$phase" "$WORK/$name.$phase.saved"
+        check 80
+        mv "$WORK/$name.$phase.saved" "$WORK/$name.$phase"
+        check 0
+    done
+done
 for name in upstream.baseline upstream.recovered proxy.recovered cert.restored key.wrong; do
     cp "$WORK/$name" "$WORK/$name.saved"
     if [[ $name == cert.restored ]]; then cp "$WORK/cert.wrong" "$WORK/$name"; elif [[ $name == key.wrong ]]; then cp "$WORK/key.original" "$WORK/$name"; else printf '2\n' > "$WORK/$name"; fi

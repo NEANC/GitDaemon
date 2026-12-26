@@ -123,7 +123,6 @@ FIXTURE_PROXY_URL=https://gm-proxy:8443
 FIXTURE_REJECT_PROXY=https://gm-proxy:8444
 FIXTURE_PROXY_NAME=gm-it-proxy-$$
 FIXTURE_CONNECT_COUNT=$FIXTURE_MOUNT/fixture/connect.count
-FIXTURE_GITCONFIG=$FIXTURE_MOUNT/fixture/gitconfig
 FIXTURE_SNAPSHOT=$FIXTURE_MOUNT/hosts/github-hosts.snapshot
 # 地址内容夹具：可信来源端点（测试 CA 签发，SAN=hosts-source.test）与错误证书端点
 # （自签证书，SAN=hosts-badcert.test）。文件由夹具 hosts-put 发布，覆盖多地址/空/超限/备用内容。
@@ -167,7 +166,7 @@ IT_RESIDUAL_COUNT=0
 # o1 使用明确场景白名单；c2 保留历史共享空卷与 TZ 前置。
 # 单项映射 mode 只选择映射组，不跑旧业务组，也不能作为 full 结论。
 integration_group_selected() {
-    if [[ -n $IT_MAPPING_SCENARIO ]]; then
+    if [[ -n $IT_MAPPING_SCENARIO || -n ${IT_MAPPING_ORDER:-} ]]; then
         [[ $1 == mapping ]] && return 0
         return 1
     fi
@@ -180,7 +179,7 @@ integration_group_selected() {
 }
 
 # 必需映射分组未真实执行（单项 mode 或旧过滤选择）即记为延期：full 判定不得据此通过。
-if [[ -n $IT_MAPPING_SCENARIO ]] || ! integration_group_selected mapping; then IT_DEFERRED=1; fi
+if [[ -n $IT_MAPPING_SCENARIO || -n ${IT_MAPPING_ORDER:-} ]] || ! integration_group_selected mapping; then IT_DEFERRED=1; fi
 
 # 阶段 C-2 有界停止场景：独立命名网络 + 「快速失败/挂起」TCP 端点夹具 + 共享 PID 命名空间的采样侧车。
 # 夹具在 443 上接受后立即关闭（使首次同步/首次刷新快速失败，容器能进入就绪）；
@@ -645,6 +644,9 @@ empty_volume_formal_startup() {
 tz_prepare_volume() {
     local volume=$1
     docker volume rm -f "$volume" >/dev/null 2>&1 || true
+    if [[ $volume == "$COMPOSE_VOLUME" ]]; then
+        local IT_SCENARIO=$COMPOSE_SCENARIO IT_ROLE=$COMPOSE_ROLE_VOLUME
+    fi
     docker volume create "$volume" >/dev/null 2>&1 || return 1
     printf '%s\n' 'TZ=Asia/Shanghai' 'LISTEN_ADDRESS=0.0.0.0' 'GIT_PORT=9418' \
         "CRON_SCHEDULE=$TZ_CRON_SYNC" "HOSTS_CRON=$TZ_CRON_HOSTS" \
@@ -767,14 +769,14 @@ compose_config_rejects_missing_tag() {
 # 在测试作用域命名卷内预置卷内配置：写入非默认 LISTEN_ADDRESS 与 GIT_PORT。
 # 全部以 10001 身份完成，符合“不以 root 初始化/修卷权限”的约束。
 compose_prepare_volume_config() {
-    docker volume create "$COMPOSE_VOLUME" >/dev/null 2>&1 || return 1
+    IT_SCENARIO=$COMPOSE_SCENARIO IT_ROLE=$COMPOSE_ROLE_VOLUME docker volume create "$COMPOSE_VOLUME" >/dev/null 2>&1 || return 1
     docker run --rm --user 10001:10001 -v "$COMPOSE_VOLUME:/var/lib/git-daemon" --entrypoint /bin/sh "$IMAGE" \
         -c 'mkdir -p /var/lib/git-daemon/config && printf "%s\n" "LISTEN_ADDRESS=127.0.0.1" "GIT_PORT=19418" > /var/lib/git-daemon/config/mirror.env'
 }
 
 # 在测试作用域命名卷内预置发布用卷内配置：显式 0.0.0.0:9418，与 compose.yml 的固定容器端口一致。
 compose_prepare_publish_volume() {
-    docker volume create "$COMPOSE_VOLUME" >/dev/null 2>&1 || return 1
+    IT_SCENARIO=$COMPOSE_SCENARIO IT_ROLE=$COMPOSE_ROLE_VOLUME docker volume create "$COMPOSE_VOLUME" >/dev/null 2>&1 || return 1
     docker run --rm --user 10001:10001 -v "$COMPOSE_VOLUME:/var/lib/git-daemon" --entrypoint /bin/sh "$IMAGE" \
         -c 'mkdir -p /var/lib/git-daemon/config && printf "%s\n" "LISTEN_ADDRESS=0.0.0.0" "GIT_PORT=9418" > /var/lib/git-daemon/config/mirror.env'
 }
@@ -1179,7 +1181,7 @@ git --git-dir='"$dir"' remote set-url origin https://github.com/octocat/Nonexist
     before_count=${before_count:-0}
     docker exec "$id" git ls-remote "git://127.0.0.1:9418/$TEST_REPO" >"$TEST_ROOT/cache-read-before.log" 2>&1 || return 1
     requests_before=$(o1_requests) || return 1
-    timeout 90 docker exec -e HOME=/var/lib/git-daemon/home -e "REPOS=octocat/Nonexistent-$COMPOSE_TAG" "$id" \
+    integration_timeout_docker 90 exec -e HOME=/var/lib/git-daemon/home -e "REPOS=octocat/Nonexistent-$COMPOSE_TAG" "$id" \
         /usr/local/lib/git-mirror/git-mirror-sync.sh >"$TEST_ROOT/cache-sync-$CACHE_GENERATION.log" 2>&1 || status=$?
     requests_after=$(o1_requests) || return 1
     printf '缓存失败同步：generation=%s exit=%s requests=%s->%s\n' "$CACHE_GENERATION" "$status" "$requests_before" "$requests_after"
@@ -1630,8 +1632,6 @@ check_proxy_slot() {
     return 0
 }
 
-# 集成结束路径的全量验收汇总：写出六零值字段 + 七个 PASS 槽位，供 runner 末尾判定消费。
-# 槽位 MISSING 表示该分组未真实执行；三个退出/残留字段取自本脚本自身清理结果。
 integration_full_summary_write() {
     local file=${1:-} slot
     local -a slots=(mapping_fallback mapping_direct system_fallback system_direct
@@ -1831,7 +1831,7 @@ fixture_identity_and_readonly_root() {
 fixture_exec_sync() {
     local repos=$1
     if command -v timeout >/dev/null 2>&1; then
-        timeout 120 docker exec -e "REPOS=$repos" -e "HOME=$FIXTURE_HOME" -e GIT_SMART_HTTP=0 \
+        integration_timeout_docker 120 exec -e "REPOS=$repos" -e "HOME=$FIXTURE_HOME" -e GIT_SMART_HTTP=0 \
             -e "GIT_SSL_CAINFO=$FIXTURE_PRODUCT_CA" "$FIXTURE_PROD" \
             /usr/local/lib/git-mirror/git-mirror-sync.sh
     else
@@ -2053,13 +2053,9 @@ fixture_record_proxy_baseline() {
     fixture_record_count "$TEST_ROOT/proxy-baseline"
 }
 
-# 在产品卷内预置私网组输入：仅用于信任测试代理 CA 的全局 Git 配置（http.proxySSLCAInfo），
-# 不关闭任何 TLS 校验。合法映射快照改由独立映射场景写入真实公网格式地址，此处不再写伪合法私网快照。
+# 在实际产品容器中核对测试证书可读，代理和上游分别使用 Git 的专用 CA 参数。
 fixture_prepare_proxy_inputs() {
-    printf '[http]\n\tproxySSLCAInfo = %s\n' "$FIXTURE_PRODUCT_CA" | \
-        docker run --rm -i --user 10001:10001 -v "$FIXTURE_PROD_VOL:$FIXTURE_MOUNT" --entrypoint /bin/sh "$IMAGE" \
-        -c "umask 022; mkdir -p $FIXTURE_MOUNT/fixture; cat > $FIXTURE_GITCONFIG" || return 1
-    return 0
+    docker exec "$FIXTURE_PROD" test -s "$FIXTURE_PRODUCT_CA"
 }
 
 # 在产品容器内以 UID 10001 执行一次同步：显式给出代理地址与映射开关，
@@ -2067,7 +2063,7 @@ fixture_prepare_proxy_inputs() {
 fixture_exec_sync_scenario() {
     local proxy=$1 hosts_update=$2 repos=$3
     docker exec -e "REPOS=$repos" -e "HOME=$FIXTURE_HOME" -e GIT_SMART_HTTP=0 \
-        -e "GIT_SSL_CAINFO=$FIXTURE_PRODUCT_CA" -e "GIT_CONFIG_GLOBAL=$FIXTURE_GITCONFIG" \
+        -e "GIT_SSL_CAINFO=$FIXTURE_PRODUCT_CA" -e "GIT_PROXY_SSL_CAINFO=$FIXTURE_PRODUCT_CA" \
         -e "PROXY_URL=$proxy" -e "ENABLE_HOSTS_UPDATE=$hosts_update" \
         "$FIXTURE_PROD" /usr/local/lib/git-mirror/git-mirror-sync.sh 2>&1
 }
@@ -2695,17 +2691,28 @@ while [ -d /proc/1 ]; do
         for d in /proc/[0-9]*; do
             p=${d#/proc/}
             [ "$p" = "$$" ] && continue
-            cmd=$(tr "\0" " " < "$d/cmdline" 2>/dev/null || true)
-            stat=$(cat "$d/stat" 2>/dev/null || true)
+            cmd=
+            while IFS= read -r -d '' arg; do
+                cmd="$cmd$arg "
+            done < "$d/cmdline" 2>/dev/null
+            IFS= read -r stat < "$d/stat" 2>/dev/null || continue
             rest=${stat##*\) }
             set -- $rest
             ppid=${2-}
             pgid=${3-}
-            uids=$(busybox awk "/^Uid:/{print \$2, \$3}" "$d/status" 2>/dev/null || true)
+            uids=
+            while read -r key real effective rest_uid; do
+                if [ "$key" = Uid: ]; then
+                    uids="$real $effective"
+                    break
+                fi
+            done < "$d/status" 2>/dev/null
             # 进程可能在本帧读取过程中退出；读取失败时跳过该行，避免以空值伪造出 root 进程。
             [ -n "$ppid" ] || continue
             [ -n "$pgid" ] || continue
             [ -n "$uids" ] || continue
+            # Docker exec 在切换到容器用户之前存在短暂的运行时初始化进程。
+            [ "$ppid:$cmd" != "0:runc init " ] || continue
             set -- $uids
             # 同时记录实际 UID 与有效 UID，任一非 10001 都视为出现非 root 身份偏差。
             printf "  pid=%s ppid=%s pgid=%s ruid=%s euid=%s %s\n" "$p" "$ppid" "$pgid" "$1" "$2" "$cmd"
@@ -2843,7 +2850,7 @@ c2_scene_signal() {
 # 把采样侧车容器内的采样时间线复制到测试临时目录；不额外启动容器，避免污染被测 PID 命名空间。
 # 侧车容器即便已随 PID1 退出而停止，docker cp 仍可读取其文件系统快照。
 c2_scene_read_timeline() {
-    timeout "${1:-120}" docker cp "$C2_SAMP:$C2_SAMPLE" "$C2_TIMELINE" >/dev/null 2>&1 || { : > "$C2_TIMELINE"; return 1; }
+    integration_timeout_docker "${1:-120}" cp "$C2_SAMP:$C2_SAMPLE" "$C2_TIMELINE" >/dev/null 2>&1 || { : > "$C2_TIMELINE"; return 1; }
     return 0
 }
 
@@ -2900,7 +2907,11 @@ c2_scene_analyze() {
                 nmark++
                 pids = pids pid ","
                 if (ppid != 0 && ppid != 1) ndeep++
-                if (phase=="post" && index("," pre_pids, "," pid ",") == 0) new_after=1
+                # 同步恢复进程退出时用 Bash 子 shell 读取状态，继承父命令行。
+                # 仅排除同一存活父进程的同命令行子 shell，新 worker 仍计入派发。
+                if (phase=="pre") pre_cmd[pid]=cmd
+                if (phase=="post" && index("," pre_pids, "," pid ",") == 0 &&
+                    !(cmd ~ /git-mirror-recover\.sh --repo .* --sync/ && pre_cmd[ppid]==cmd)) new_after=1
             }
         }
         END {
@@ -3045,6 +3056,7 @@ if ! docker_available; then
     exit 77
 fi
 
+if integration_group_selected network; then
 write_compose_override
 
 COMPOSE_ENABLED=0
@@ -3299,7 +3311,7 @@ check_https_sync 'TLS 夹具：指定分支同步仅保留所选分支' fixture_
 S8_BASE=$FIXTURE_FAILURES
 fixture_step 'HTTPS 代理：启动 TLS 终结的 CONNECT 代理' fixture_start_proxy
 fixture_step 'HTTPS 代理：经代理取到静态 info/refs（就绪）' fixture_wait_proxy
-fixture_step 'HTTPS 代理：预置代理 CA 信任配置' fixture_prepare_proxy_inputs
+fixture_step 'HTTPS 代理：验证代理 CA 文件可读' fixture_prepare_proxy_inputs
 fixture_step 'HTTPS 代理：记录代理基线计数' fixture_record_proxy_baseline
 if [[ $FIXTURE_FAILURES == $S8_BASE ]]; then PROXY_READY=1; fi
 integration_register_proxy_group
@@ -3346,14 +3358,8 @@ check_auth_sync '凭据夹具：真实 Git 客户端无凭据访问被拒绝（�
 fixture_step '凭据夹具：释放产品地址和上游别名' fixture_release_shared_endpoints "$AUTH_PROD" "$AUTH_UP"
 fi
 
-# 新映射组（独立 internal 网络 + 双 CA 直拨代理）：full 跑正例与 DNS/TLS/隔离负例；
-# 单项 mode 只选对应场景，其汇总缺少另一正例与全部负例，不能作为 full 结论。
-if integration_group_selected mapping; then
-    source "$ROOT/tests/docker-mapping-assertions.sh"
-    source "$ROOT/tests/docker-wrong-proxy-san.sh"
-    export MAPPING_PROFILE MAPPING_PRODUCT_IMAGE MAPPING_TOOLS_IMAGE
-    integration_register_mapping_group
 fi
+
 
 # 场景 S11 前置：强杀重建相关产品改动的定向行为用例（无需 Compose），
 # 使「复位陈旧服务状态移除陈旧 pidfile」具备独立于 S6 的红绿覆盖。
@@ -3372,6 +3378,19 @@ c2_run_scenario timedsync 1 TERM
 c2_run_scenario timedsync 1 INT
 c2_run_scenario timedhosts 1 TERM
 c2_run_scenario timedhosts 1 INT
+fi
+
+# 新映射组（独立 internal 网络 + 双 CA 直拨代理）：full 跑正例与 DNS/TLS/隔离负例；
+# 单项 mode 只选对应场景，其汇总缺少另一正例与全部负例，不能作为 full 结论。
+if integration_group_selected mapping; then
+    source "$ROOT/tests/docker-mapping-assertions.sh"
+    source "$ROOT/tests/docker-wrong-proxy-san.sh"
+    export MAPPING_PROFILE MAPPING_PRODUCT_IMAGE MAPPING_TOOLS_IMAGE
+    # 两个组使用相同的见证子网和容器名，先按登记清空旧组。
+    if integration_group_selected network; then
+        network_fixture_stop || exit 80
+    fi
+    integration_register_mapping_group
 fi
 
 printf '容器实机集成检查：%s；断言失败：%s；夹具失败：%s；显式延期：%s\n' "$CHECKS" "$FAILURES" "$FIXTURE_FAILURES" "$IT_DEFERRED"

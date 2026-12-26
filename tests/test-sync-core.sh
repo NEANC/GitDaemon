@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 同步核心行为测试：以本地临时 bare 上游构造确定性场景，不访问公网。
 set -uo pipefail
+umask 077
 ROOT=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/git-sync-core.XXXXXXXX") || exit 1
 CHECKS=0
@@ -22,6 +23,10 @@ fi
 
 # 同步函数读取的运行时变量固定为本地值，默认走系统 DNS 传输路径，避免宿主环境影响断言。
 export GITHUB_HOST=github.com
+# 离线算法测试只允许本地文件传输，生产地址策略由 test-production-boundaries.sh 独立验证。
+gm_require_github_origin() {
+    GIT_ALLOW_PROTOCOL=file
+}
 GM_TRANSPORT_SEQUENCE=(system)
 export LOG_FILE=$TEST_ROOT/sync.log
 : > "$LOG_FILE"
@@ -345,7 +350,7 @@ resolve_args_builds_mapping() {
     require_function load_resolve_args || return 1
     local snapshot=$TEST_ROOT/resolve.snapshot joined
     GM_CONFIG[ENABLE_HOSTS_UPDATE]=yes
-    GITHUB_HOST=github.com
+    unset GITHUB_HOST
     printf '# FORMAT=1\n# SOURCE=x\n# FETCHED=x\n# DIGEST=sha256:00\n# COUNT=2\n140.82.121.3 github.com\n140.82.121.4 github.com\n' > "$snapshot"
     load_resolve_args "$snapshot" || return 1
     joined=" ${GM_RESOLVE_ARGS[*]} "
@@ -966,7 +971,7 @@ test_fetch_maintenance_remains_supervised() {
     awk '
         /"event":"child_start"/ { started++ }
         /"event":"child_exit"/ { finished++ }
-        /"event":"cmd_name".*"hierarchy":"fetch\/maintenance\/repack/ { repack++ }
+        /"event":"cmd_name".*"hierarchy":"fetch\/maintenance\/(gc\/)?repack"/ { repack++ }
         /"event":"exit"/ { exited++ }
         /"event":"start"/ { running++ }
         END { exit !(started > 0 && started == finished && running == exited && repack > 0) }

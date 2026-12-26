@@ -133,6 +133,7 @@ mapping_upstream_san_git_failure() {
     local file=$1 line fatal=0 url="https://${MAPPING_UPSTREAM_HOST:-github.com}/" host=${MAPPING_UPSTREAM_HOST:-github.com}
     [[ -f $file && ! -L $file ]] || return 1
     while IFS= read -r line || [[ -n $line ]]; do
+        line=${line/target hostname /target host name }
         case "$line" in
             'fatal: unable to access '* )
                 [[ $line == *"'$url"* && $line == *"target host name '$host'"* && $line == *'SSL: no alternative certificate subject name matches target host name'* ]] || return 1

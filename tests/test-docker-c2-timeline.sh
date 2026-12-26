@@ -54,7 +54,10 @@ check '阻塞 awk 扫描受剩余墙钟预算限制' test_poll_blocked_command a
 # 两个等待入口均须在原截止内重试复制，并拒绝复制或扫描的超期成功。
 test_poll_copy_retry() (
     local waiter=$1 scenario=$2 calls=0 scans=0 status=0
-    local started=$SECONDS deadline=$((SECONDS+4))
+    # 仅在模拟重试的子 Shell 中关闭 Bash 自动计时，真实阻塞测试继续使用墙钟。
+    unset SECONDS
+    SECONDS=0
+    local deadline=$((SECONDS+4))
     local -a budgets=()
     sleep() { SECONDS=$((SECONDS+1)); }
     timeout() {

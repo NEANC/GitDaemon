@@ -147,7 +147,7 @@ case_create_imports_approved_archives_and_checks_ids() {
     grep -Fqx "docker --host unix://$scratch/run/contract/docker.sock image inspect --format {{.Id}} $TEST_IMAGE" "$scratch/mutations" || return 1
     grep -Fqx "docker --host unix://$scratch/run/contract/docker.sock image inspect --format {{.Id}} $TEST_TOOLS_IMAGE" "$scratch/mutations" || return 1
     [[ $(grep -c ' image inspect --format {{.Id}} sha256:' "$scratch/mutations") == 2 ]] || return 1
-    grep -Fqx '{"storage-driver":"vfs"}' "$state_dir/daemon.json" || return 1
+    grep -Fqx '{"storage-driver":"vfs","features":{"containerd-snapshotter":false}}' "$state_dir/daemon.json" || return 1
     rm -rf "$scratch"
 }
 
@@ -596,6 +596,7 @@ case_create_grants_runner_traverse_without_write() {
     carrier_configure_directory() { record_directory_access "$@"; }
     carrier_create "$approval" "$scratch/state/contract" || return 1
     grep -Fqx "dir-access:$scratch/run/contract:0:10001:710" "$scratch/mutations" || return 1
+    grep -Fqx "dir-access:$scratch/state/contract:0:10001:710" "$scratch/mutations" || return 1
     rm -rf "$scratch"
 }
 
@@ -943,10 +944,11 @@ case_host_inventory_normalizes_and_sorts_rules() {
     printf 'iptables-save \n' > "$before/iptables.argv"; cp "$before/iptables.argv" "$after/iptables.argv"
     printf '0\n' > "$before/iptables.exit"; cp "$before/iptables.exit" "$after/iptables.exit"
     : > "$before/iptables.stderr"; : > "$after/iptables.stderr"
-    printf '[1:2] -A B -j DROP\n[3:4] -A A -j ACCEPT\n' > "$before/iptables.stdout"
-    printf '[9:8] -A B -j DROP\n[7:6] -A A -j ACCEPT\n' > "$after/iptables.stdout"
+    printf ':INPUT ACCEPT [1:2]\n[1:2] -A B -j DROP\n[3:4] -A A -j ACCEPT\n' > "$before/iptables.stdout"
+    printf ':INPUT ACCEPT [9:8]\n[9:8] -A B -j DROP\n[7:6] -A A -j ACCEPT\n' > "$after/iptables.stdout"
+    [[ $(printf 'valid_lft 98sec preferred_lft 12sec\n' | carrier_host_inventory_normalize address6 /dev/stdin) == 'valid_lft finite preferred_lft finite' ]] || return 1
     carrier_host_inventory_compare "$scratch/state" || return 1
-    printf '[9:8] -A A -j DROP\n[7:6] -A B -j DROP\n' > "$after/iptables.stdout"
+    printf ':INPUT ACCEPT [9:8]\n[9:8] -A A -j DROP\n[7:6] -A B -j DROP\n' > "$after/iptables.stdout"
     carrier_host_inventory_compare "$scratch/state" || rc=$?
     [[ $rc == 1 ]] || return 1
     rm -rf "$scratch"
@@ -1340,6 +1342,20 @@ case_carrier_final_written_before_mapping_finalize() {
     rm -rf "$scratch"
 }
 
+case_carrier_final_passes_profile_to_mapping_finalize() {
+    local scratch rc=0
+    scratch=$(new_scratch); mkdir -p "$scratch/evidence/control"
+    printf 'primary_exit\t0\ncleanup_exit\t0\nresidual_count\t0\n' > "$scratch/evidence/guard-final.tsv"
+    carrier_residual_count() { printf '0\n'; }
+    carrier_finalize() {
+        [[ $4 == "$scratch/profile.tsv" ]] || return 1
+        printf 'finalized\n' > "$scratch/observed"
+    }
+    carrier_write_final "$scratch/evidence" 0 0 0 0 "$scratch/state.tsv" "$scratch/profile.tsv" || rc=$?
+    [[ $rc == 0 && -f $scratch/observed ]] || return 1
+    rm -rf "$scratch"
+}
+
 failed=0
 rc=0
 ( case_create_rejects_first_import_without_approved_image ) || rc=$?
@@ -1361,7 +1377,7 @@ rc=0
 ( case_full_failed_primary_stops_holder_and_preserves_exit ) || rc=$?
 printf '%s EXIT=%s\n' full_failed_primary_stops_holder_and_preserves_exit "$rc"
 [[ $rc == 0 ]] || failed=1
-for name in create_builds_bound_state create_imports_approved_archives_and_checks_ids create_rejects_driver_or_image_drift_before_state create_rejects_frozen_input_hash_drift create_waits_for_dockerd_and_rolls_back_exactly create_grants_runner_traverse_without_write create_requires_complete_host_before create_rejects_missing_state_dir_before_side_effects create_requires_matching_host_before_identity create_failure_preserves_host_before run_enters_holder_with_real_guard_args run_requires_host_self_namespace run_uses_fixed_approval_copy run_validates_manifest_attestation_and_profile run_requires_fixed_evidence_root sequence_passes_approved_order_to_guard sequence_rejects_wrong_order_and_holder_drift cleanup_and_recover_are_identity_bound recover_binds_fixed_root_owner_digest_and_run guard_recovery_binding_closes_with_carrier_recover run_rejects_state_hash_drift verify_binds_holder_namespace_and_dockerd_paths approval_requires_exact_21_keys approval_mode_order_pair_is_closed approval_aligns_guard_identity_boundary approval_validates_every_field run_requires_exact_approved_mode_order run_binds_approval_through_state_and_manifest reject_host_namespace reject_reused_holder_pid reject_socket_replacement socket_permissions_reject_world_access independent_dockerd_paths mount_propagation_private host_inventory_uses_closed_readonly_argv host_inventory_requires_formal_state_root host_inventory_rejects_runner_and_foreign_namespace host_inventory_pins_host_identity host_inventory_uses_approved_identity host_inventory_has_no_business_delete_path host_inventory_writes_immutable_snapshot host_inventory_compares_every_command host_inventory_root_does_not_conflict_with_create host_inventory_rejects_overrides_and_pins_socket_daemon host_inventory_after_matches_before_identity host_inventory_requires_sha256_ids host_inventory_hashes_inspect_evidence_and_preserves_identity host_inventory_normalizes_and_sorts_rules host_inventory_sorts_collections_and_preserves_inspect_structure full_waits_for_cleanup_and_after_before_finalizing full_cleanup_failure_preserves_primary_and_blocks_final cleanup_waits_and_preserves_state_on_uncertainty cleanup_rejects_missing_or_forged_guard_final_before_stopping_holder cleanup_accepts_failed_primary_with_known_clean_result cleanup_retains_holder_when_guard_retains_isolation cleanup_waits_for_round_containerd_helpers full_success_chain_publishes_bound_zero full_query_failure_chain_does_not_publish final_without_outer_query_does_not_claim_zero_residual full_host_difference_rejects_without_final host_compare_rejects_incomplete_after host_compare_rejects_identity_drift full_finalizer_failure_cannot_succeed after_query_failure_records_raw_status carrier_final_written_before_mapping_finalize; do
+for name in create_builds_bound_state create_imports_approved_archives_and_checks_ids create_rejects_driver_or_image_drift_before_state create_rejects_frozen_input_hash_drift create_waits_for_dockerd_and_rolls_back_exactly create_grants_runner_traverse_without_write create_requires_complete_host_before create_rejects_missing_state_dir_before_side_effects create_requires_matching_host_before_identity create_failure_preserves_host_before run_enters_holder_with_real_guard_args run_requires_host_self_namespace run_uses_fixed_approval_copy run_validates_manifest_attestation_and_profile run_requires_fixed_evidence_root sequence_passes_approved_order_to_guard sequence_rejects_wrong_order_and_holder_drift cleanup_and_recover_are_identity_bound recover_binds_fixed_root_owner_digest_and_run guard_recovery_binding_closes_with_carrier_recover run_rejects_state_hash_drift verify_binds_holder_namespace_and_dockerd_paths approval_requires_exact_21_keys approval_mode_order_pair_is_closed approval_aligns_guard_identity_boundary approval_validates_every_field run_requires_exact_approved_mode_order run_binds_approval_through_state_and_manifest reject_host_namespace reject_reused_holder_pid reject_socket_replacement socket_permissions_reject_world_access independent_dockerd_paths mount_propagation_private host_inventory_uses_closed_readonly_argv host_inventory_requires_formal_state_root host_inventory_rejects_runner_and_foreign_namespace host_inventory_pins_host_identity host_inventory_uses_approved_identity host_inventory_has_no_business_delete_path host_inventory_writes_immutable_snapshot host_inventory_compares_every_command host_inventory_root_does_not_conflict_with_create host_inventory_rejects_overrides_and_pins_socket_daemon host_inventory_after_matches_before_identity host_inventory_requires_sha256_ids host_inventory_hashes_inspect_evidence_and_preserves_identity host_inventory_normalizes_and_sorts_rules host_inventory_sorts_collections_and_preserves_inspect_structure full_waits_for_cleanup_and_after_before_finalizing full_cleanup_failure_preserves_primary_and_blocks_final cleanup_waits_and_preserves_state_on_uncertainty cleanup_rejects_missing_or_forged_guard_final_before_stopping_holder cleanup_accepts_failed_primary_with_known_clean_result cleanup_retains_holder_when_guard_retains_isolation cleanup_waits_for_round_containerd_helpers full_success_chain_publishes_bound_zero full_query_failure_chain_does_not_publish final_without_outer_query_does_not_claim_zero_residual full_host_difference_rejects_without_final host_compare_rejects_incomplete_after host_compare_rejects_identity_drift full_finalizer_failure_cannot_succeed after_query_failure_records_raw_status carrier_final_written_before_mapping_finalize carrier_final_passes_profile_to_mapping_finalize; do
     rc=0
     ( "case_$name" ) || rc=$?
     printf '%s EXIT=%s\n' "$name" "$rc"

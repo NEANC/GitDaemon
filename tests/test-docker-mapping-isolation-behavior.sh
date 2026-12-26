@@ -14,8 +14,8 @@ write_profile() {
 # 用完整登记 ID 和真实账本交叉核验隔离入口的所有权。
 resource_docker() {
     case "$*" in
-        "ps -aq --filter label=gitdaemon.run=mtest") printf '%s\n' "$PRODUCT_ID" ;;
-        'network ls -q --filter label=gitdaemon.run=mtest'|'volume ls -q --filter label=gitdaemon.run=mtest') : ;;
+        "ps -aq --filter label=gitdaemon.run=mtest --no-trunc") printf '%s\n' "$PRODUCT_ID" ;;
+        'network ls -q --filter label=gitdaemon.run=mtest --no-trunc'|'volume ls -q --filter label=gitdaemon.run=mtest') : ;;
         "inspect -f {{.Id}} $PRODUCT_ID") printf '%s\n' "$PRODUCT_ID" ;;
         "inspect -f "*" $PRODUCT_ID") printf 'mtest\tmapping-fallback-isolation\tproduct\n' ;;
         *) return 2 ;;
@@ -64,6 +64,10 @@ write_witness() {
 
 # 注入控制面快照边界，保留真实隔离、规则和见证解析。
 mapping_control_request() {
+    if [[ $1 == mapping-routes ]]; then
+        [[ $2 == gen1 && $3 == netid-abc && $4 == "$MP_PROFILE_SHA256" ]]
+        return
+    fi
     [[ $1 == mapping-snapshot && $2 == gen1 && $3 == netid-abc && $4 == "$MP_PROFILE_SHA256" && $5 == "$TARGET" ]] || return 80
     CONTROL_SEQ=$((CONTROL_SEQ + 1))
     local seq=$CONTROL_SEQ root=${IT_CONTROL_DIR%/control} step

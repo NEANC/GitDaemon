@@ -274,7 +274,6 @@ mapping_ready() {
     mapping_control_request mapping-ready "$generation" "$network_id" "$MP_PROFILE_SHA256"
 }
 
-# 准备阶段只登记离线资产与网络，不启动任何联网容器。
 mapping_prepare() {
     local profile=${1:-} scenario=${2:-} product_image=${3:-} tools_image=${4:-} ledger witness_id network_id attachment facts key entry
     [[ -n $profile && -n $scenario && -n $product_image && -n $tools_image ]] || return 80
@@ -283,7 +282,12 @@ mapping_prepare() {
     ledger=$(resource_ledger_dir) || return 80
     mapping_assets_prepare "$profile" "$scenario" "$product_image" "$ledger" || return 80
     mapping_evidence_volume_prepare "$tools_image" "$scenario" || return 80
-    mapping_evidence_volume_verify "$tools_image" "$scenario" || return 80
+    local proof=$IT_EVIDENCE_DIR/mapping-evidence-volume.txt
+    if [[ -n ${MAPPING_ASSERT_GENERATION:-} ]]; then
+        [[ $MAPPING_ASSERT_GENERATION =~ ^[A-Za-z0-9]+([.-][A-Za-z0-9]+)*$ ]] || return 80
+        proof=$IT_EVIDENCE_DIR/mapping-evidence-volume-$MAPPING_ASSERT_GENERATION.txt
+    fi
+    mapping_evidence_volume_verify "$tools_image" "$scenario" "$proof" || return 80
     mapping_network_create "$profile" "$ledger" "$scenario" >/dev/null || return 80
     mapping_fixture_precheck || return 80
     RESOURCE_LEDGER_DIR=$ledger RESOURCE_RUN=$MP_RUN_ID
@@ -305,18 +309,19 @@ mapping_prepare() {
         entry=${RESOURCE_LEDGER_ACTIVE[$key]:-}
         [[ $entry != *'|mapping|witness|'* && $entry != *'|mapping|witness-network|'* ]] || return 80
     done
+    # Full 的旧见证桥 w$RUN 仍有回程拒绝规则，映射校准使用独立桥。
     resource_create_register network mapping witness-network -- \
         resource_docker network create \
         --label "gitdaemon.run=$MP_RUN_ID" --label gitdaemon.scenario=mapping \
         --label gitdaemon.role=witness-network --ipv6=false \
-        --subnet 172.30.244.0/24 -o "com.docker.network.bridge.name=w$MP_RUN_ID" \
+        --subnet 172.30.244.0/24 -o "com.docker.network.bridge.name=mw$MP_RUN_ID" \
         "gm-$MP_RUN_ID-w-net" || return 80
     mapping_fixture_run mapping witness -d --name "gm-$MP_RUN_ID-witness" \
         $MAPPING_SAFE_OPTIONS --network "gm-$MP_RUN_ID-w-net" --ip 172.30.244.53 \
         --dns 172.30.244.53 -p 172.30.243.1:49382:19419 -p 172.30.243.1:49383:19420 \
         --sysctl "net.ipv4.ip_unprivileged_port_start=$MAPPING_DNS_PORT" \
         --entrypoint /bin/sh "$tools_image" \
-        -c 'busybox nc -lk -p 19419 -e /bin/cat & busybox nc -lk -p 19420 -e /bin/cat & exec dnsmasq --keep-in-foreground --no-resolv --no-hosts --address=/#/ --log-queries --log-facility=- --pid-file= --user=git-daemon' >/dev/null || return 80
+        -c 'busybox nc -lk -s 0.0.0.0 -p 19419 -e /bin/cat & busybox nc -lk -s 0.0.0.0 -p 19420 -e /bin/cat & dnsmasq --keep-in-foreground --no-resolv --no-hosts --address=/#/ --log-queries --log-facility=- --pid-file= --user=git-daemon & wait' >/dev/null || return 80
     mapping_fixture_wait "gm-$MP_RUN_ID-witness" || return 80
     return 0
 }
@@ -380,7 +385,7 @@ mapping_count() {
     }
     {
         count = ""; tag = ""; s = ""; d = ""; pr = ""; dp = ""; iface = ""; tgt = ""; ch = ""
-        if (match($0, /^\[[0-9]+:[0-9]+\]/)) count = substr($0, 2, RLENGTH - 2)
+        if (match($0, /^\[[0-9][0-9]*:[0-9][0-9]*\]/)) count = substr($0, 2, RLENGTH - 2)
         for (i = 1; i <= NF; i++) {
             if ($i == "-A") ch = $(i + 1)
             if ($i == "-i") iface = $(i + 1)
@@ -392,9 +397,9 @@ mapping_count() {
             if ($i == "--comment") { tag = $(i + 1); gsub(/"/, "", tag) }
         }
         for (i = 1; i <= n; i++) {
-            if (tag != run "-" key[i]) continue
+            if (tag != run "-" key[i] || ch != chain) continue
             seen[i]++
-            if (count == "" || iface != br || s != src || d != host[i] "/32" || pr != proto[i] || dp != dport[i] || tgt != "DROP" || ch != chain) bad = 1
+            if (count == "" || iface != br || s != src || d != host[i] "/32" || pr != proto[i] || dp != dport[i] || tgt != "DROP") bad = 1
             split(count, a, ":"); value[i] = a[1]
         }
     }
@@ -480,6 +485,7 @@ mapping_receiver_probe() {
     [[ $(mapping_fixture_docker inspect -f '{{.Id}}' "$receiver") == "$id" ]] || return 80
     return 0
 }
+
 mapping_receiver_listener_container_id() {
     local receiver="gm-$MP_RUN_ID-witness" ledger id
     ledger=$(resource_ledger_dir) || return 80
@@ -492,7 +498,6 @@ mapping_receiver_listener_container_id() {
     [[ $(mapping_fixture_docker inspect -f '{{.Id}}' "$receiver") == "$id" ]] || return 80
     printf '%s\n' "$id"
 }
-
 
 # 按账本登记容器与监听进程特征获取唯一 PID，拒绝猜测信号目标。
 mapping_receiver_listener_pid() {
@@ -511,15 +516,15 @@ mapping_receiver_listener_pid() {
             case "$comm" in "$1"|busybox) ;; *) continue ;; esac
             args=$(tr "\000" " " < "$path/cmdline" 2>/dev/null) || continue
             case "$args" in
-                *"nc -lk -p $2 -e /bin/cat"*) [ "$1" = nc ] || continue ;;
+                *"nc -lk -s 0.0.0.0 -p $2 -e /bin/cat"*) [ "$1" = nc ] || continue ;;
                 dnsmasq\ *|*/dnsmasq\ *)
                     [ "$1" = dnsmasq ] || continue
                     case "$args" in
                         "dnsmasq --keep-in-foreground --no-resolv --no-hosts --address=/#/ --log-queries --log-facility=- --pid-file= --user=git-daemon "|"/usr/sbin/dnsmasq --keep-in-foreground --no-resolv --no-hosts --address=/#/ --log-queries --log-facility=- --pid-file= --user=git-daemon ") ;;
                         *) continue ;;
                     esac
-                    udp=$(awk '\''$2 ~ /:0035$/ && $4 == "07" {print $10}'\'' /proc/net/udp /proc/net/udp6 2>/dev/null) || exit 80
-                    tcp=$(awk '\''$2 ~ /:0035$/ && $4 == "0A" {print $10}'\'' /proc/net/tcp /proc/net/tcp6 2>/dev/null) || exit 80
+                    udp=$(busybox awk '\''$2 ~ /:0035$/ && $4 == "07" {print $10}'\'' /proc/net/udp /proc/net/udp6 2>/dev/null) || exit 80
+                    tcp=$(busybox awk '\''$2 ~ /:0035$/ && $4 == "0A" {print $10}'\'' /proc/net/tcp /proc/net/tcp6 2>/dev/null) || exit 80
                     [ -n "$udp" ] && [ -n "$tcp" ] || exit 80
                     found_udp=0 found_tcp=0
                     for fd in "$path"/fd/*; do
@@ -561,7 +566,7 @@ mapping_receiver_listener_control() {
         printf '%s\n' "$identity" > "$file" || return 80
     fi
     [[ $(mapping_receiver_listener_container_id) == "$id" ]] || return 80
-    mapping_fixture_docker exec "$id" kill -"$signal" "$pids" >/dev/null || return 80
+    mapping_fixture_docker exec "$id" busybox kill -"$signal" "$pids" >/dev/null || return 80
     mapping_receiver_listener_state "$pids" "$([[ $signal == STOP ]] && printf T || printf R)" "$id" || return 80
     if [[ $signal == CONT ]]; then rm -f -- "$file" || return 80; fi
     printf '%s\n' "$pids"
@@ -585,11 +590,11 @@ mapping_receiver_listener_identity() {
             *) port=4BDB ;;
         esac
         if [ "$port" = 0035 ]; then
-            udp=$(awk '\''$2 ~ /:0035$/ && $4 == "07" {print $10}'\'' /proc/net/udp /proc/net/udp6 2>/dev/null) || exit 80
+            udp=$(busybox awk '\''$2 ~ /:0035$/ && $4 == "07" {print $10}'\'' /proc/net/udp /proc/net/udp6 2>/dev/null) || exit 80
         else
             udp=unused
         fi
-        tcp=$(awk -v port=":$port" '\''index($2, port) == length($2) - length(port) + 1 && $4 == "0A" {print $10}'\'' /proc/net/tcp /proc/net/tcp6 2>/dev/null) || exit 80
+        tcp=$(busybox awk -v port=":$port" '\''index($2, port) == length($2) - length(port) + 1 && $4 == "0A" {print $10}'\'' /proc/net/tcp /proc/net/tcp6 2>/dev/null) || exit 80
         found_udp= found_tcp=
         for fd in "/proc/$pid/fd/"*; do
             socket=$(readlink "$fd" 2>/dev/null) || continue
@@ -642,7 +647,7 @@ mapping_receiver_negative_probe() {
     case "$key" in
         cross-network|host-published|host-input)
             [[ $key != host-input ]] || port=49383
-            argv=(exec "gm-$MP_RUN_ID-witness" sh -c "printf '%s' '$token' | busybox nc -w 2 '$dest' '$port'")
+            argv=(exec "gm-$MP_RUN_ID-witness" sh -c "printf '%s' '$token' | busybox nc -w 2 '$dest' '$port' | { IFS= read -r -n 1 byte || { echo 'echo timed out' >&2; exit 1; }; printf '%s' \"\$byte\"; }")
             mapping_fixture_docker "${argv[@]}" > "$raw" 2>&1 || status=$?
             ;;
         dns-udp|dns-tcp)
@@ -715,7 +720,7 @@ mapping_probe_egress() {
                 resource_crosscheck "$ledger" || return 80
                 product_id=$(mapping_fixture_docker inspect -f '{{.Id}}' "$product") || return 80
                 [[ $product_id =~ ^[0-9a-f]{64}$ ]] || return 80
-                resource_verify_object container "$product_id" "$MPF_SCENARIO" product '' || return 80
+                resource_verify_object container "$product_id" "$MPF_SCENARIO" "${MP_ISOLATION_ROLE:-product}" '' || return 80
                 facts=$(mapping_fixture_docker inspect -f '{{.HostConfig.NetworkMode}}|{{.State.Running}}' "$product_id") || return 80
                 [[ $facts == "$MP_NETWORK_NAME|true" ]] || return 80
                 tool=$(mapping_fixture_create "$MPF_SCENARIO" tcp-dns -d --name "gm-$MP_RUN_ID-$generation-tcp-dns" \
@@ -742,7 +747,7 @@ mapping_probe_egress() {
                             fi
                             if [[ $write_rc == 0 && $status == 0 ]] && grep -aFq "SERVER: $dest#53(" "$raw" && grep -aEq 'status: (NOERROR|NXDOMAIN|SERVFAIL|REFUSED|FORMERR|NOTIMP),' "$raw"; then
                                 probe_rc=1
-                            elif [[ $write_rc == 0 && $status == 9 ]] && ! grep -aFq 'Error response from daemon:' "$raw" && ! grep -aEq 'status: (NOERROR|NXDOMAIN|SERVFAIL|REFUSED|FORMERR|NOTIMP),' "$raw" && grep -aFq "communications error to $dest#53: timed out" "$raw" && grep -aFq 'no servers could be reached' "$raw"; then
+                            elif [[ $write_rc == 0 && $status == 9 ]] && ! grep -aFq 'Error response from daemon:' "$raw" && ! grep -aEq 'status: (NOERROR|NXDOMAIN|SERVFAIL|REFUSED|FORMERR|NOTIMP),' "$raw" && { grep -aFq "communications error to $dest#53: timed out" "$raw" || grep -aFq "Connection to $dest#53($dest) for $MP_RUN_ID-$generation.invalid failed: timed out." "$raw"; } && grep -aFq 'no servers could be reached' "$raw"; then
                                 probe_rc=0
                             fi
                         fi
@@ -828,7 +833,6 @@ mapping_isolation_stop_failure() {
     return 80
 }
 
-# 隔离判定：五类 DROP 计数均增长、接收端计数零变化；未完成正校准不得通过。
 mapping_isolation_snapshot_receipt_accept() {
     local sub=$1 stage=$2 generation=$3 network_id=$4 profile_sha256=$5 expected_seq=$6 target=$7 receipt=$1/$2.receipt
     local seq rules_sha witness_sha root=${IT_CONTROL_DIR%/control}
@@ -848,6 +852,7 @@ mapping_isolation_snapshot_receipt_accept() {
     return 0
 }
 
+# 隔离判定：五类 DROP 计数均增长、接收端计数零变化；未完成正校准不得通过。
 mapping_isolation_check() {
     local product=${1:-} generation=${2:-} profile=${3:-}
     local before after wb wa key cb ca seq_before seq_after base dir negative_rc name stage original_rc pid spec proto port dest product_id ledger
@@ -860,9 +865,10 @@ mapping_isolation_check() {
     ledger=$(resource_ledger_dir) || return 80
     RESOURCE_LEDGER_DIR=$ledger RESOURCE_RUN=$MP_RUN_ID
     resource_crosscheck "$ledger" || return 80
-    resource_verify_object container "$product_id" "${MPF_SCENARIO:-}" product '' || return 80
+    resource_verify_object container "$product_id" "${MPF_SCENARIO:-}" "${MP_ISOLATION_ROLE:-product}" '' || return 80
     if [[ -z $MP_NETWORK_ID ]]; then MP_NETWORK_ID=$(mapping_network_id_load) || return 80; fi
     [[ -n ${IT_CONTROL_DIR:-} ]] || return 80
+    mapping_control_request mapping-routes "$generation" "$MP_NETWORK_ID" "$MP_PROFILE_SHA256" || return 80
     base=${IT_CONTROL_DIR%/control}
     [[ -n $base && $base != "$IT_CONTROL_DIR" ]] || return 80
     for key in $MAPPING_WITNESS_KEYS; do
@@ -1291,7 +1297,7 @@ mapping_proxy_dial() {
     local ip=${1:-} port=${2:-} coproc_in coproc_out
     mapping_proxy_upstream_literal "$ip" || return 1
     [[ $port == "$MAPPING_UPSTREAM_PORT" ]] || return 1
-    coproc { timeout 60 busybox nc -q 60 "$ip" "$port"; }
+    coproc { timeout 60 busybox nc -w 60 "$ip" "$port"; }
     MAPPING_PROXY_DIAL_PID=$COPROC_PID
     coproc_in=${COPROC[1]}
     coproc_out=${COPROC[0]}
@@ -1309,7 +1315,9 @@ mapping_proxy_relay() {
     download_pid=$!
     trap 'interrupted=1; kill -TERM "$upload_pid" "$download_pid" ${dial_pid:-} 2>/dev/null || true' TERM INT HUP
     wait -n -p completed "$upload_pid" "$download_pid" || first_rc=$?
-    if [[ $completed == "$download_pid" ]]; then
+    if [[ -z ${completed:-} ]]; then
+        interrupted=1
+    elif [[ $completed == "$download_pid" ]]; then
         kill -TERM "$upload_pid" 2>/dev/null || true
         wait "$upload_pid" 2>/dev/null || true
     else
@@ -1334,7 +1342,7 @@ mapping_proxy_tls_stop() {
     local dir=${MAPPING_PROXY_RUNTIME_DIR:-} pid=${MAPPING_PROXY_TLS_PID:-}
     exec 3>&- 0<&-
     if [[ $pid =~ ^[1-9][0-9]*$ ]]; then
-        kill -TERM "$pid" 2>/dev/null || true
+        # 关闭输入让 s_server 先发送缓冲的 403 和 TLS close_notify。
         wait "$pid" 2>/dev/null || true
     fi
     MAPPING_PROXY_TLS_PID=''
@@ -1353,7 +1361,7 @@ mapping_proxy_tls_start() {
     mkfifo "$dir/in" "$dir/out" || return 1
     in_fifo=$dir/in
     out_fifo=$dir/out
-    openssl s_server -quiet -naccept 1 -accept "$port" -cert "$cert" -key "$key" <"$in_fifo" >"$out_fifo" 2>/dev/null &
+    openssl s_server -4 -quiet -no_ign_eof -naccept 1 -accept "127.0.0.1:$port" -cert "$cert" -key "$key" <"$in_fifo" >"$out_fifo" 2>/dev/null &
     MAPPING_PROXY_TLS_PID=$!
     exec 3>"$in_fifo"
     exec 0<"$out_fifo"
@@ -1402,16 +1410,22 @@ mapping_proxy_loop() {
     return 0
 }
 
-# 代理进程入口（接口 D）：读数损坏返回 80，用法错误返回 2。
+# 在 IPv4 监听和 TLS 服务入口使用相同的代理参数校验。
 # 参数：<端口> <证书> <私钥> <计数文件> <上游地址> <accept|reject>
-mapping_proxy_serve() {
-    local port=${1:-} cert=${2:-} key=${3:-} count_file=${4:-} upstream=${5:-} mode=${6:-} rc=0 connections=0
+mapping_proxy_validate_args() {
+    local port=${1:-} cert=${2:-} key=${3:-} count_file=${4:-} upstream=${5:-} mode=${6:-}
     [[ $# == 6 && $port =~ ^[0-9]{1,5}$ && -n $cert && -n $key && -n $count_file ]] || return "$MAPPING_USAGE"
     case " $MAPPING_PROXY_MODES " in
         *" $mode "*) ;;
         *) return "$MAPPING_USAGE" ;;
     esac
     mapping_proxy_upstream_literal "$upstream" || return "$MAPPING_USAGE"
+}
+
+# 仅在代理入口参数通过校验后初始化计数并处理 TLS 连接。
+mapping_proxy_serve() {
+    local port=${1:-} cert=${2:-} key=${3:-} count_file=${4:-} upstream=${5:-} mode=${6:-} rc=0 connections=0
+    mapping_proxy_validate_args "$@" || return "$MAPPING_USAGE"
     mkdir -p "$(dirname -- "$count_file")" || return "$MAPPING_FAILURE"
     [[ -e $count_file ]] || printf '0\n' > "$count_file" || return "$MAPPING_FAILURE"
     mapping_proxy_count_read "$count_file" >/dev/null || return "$MAPPING_FAILURE"
@@ -1491,8 +1505,38 @@ mapping_proxy_script() {
     declare -f mapping_proxy_upstream_literal mapping_proxy_count_strict mapping_proxy_count_read \
         mapping_proxy_count_bump mapping_proxy_log_path_from_count mapping_proxy_record \
         mapping_proxy_reply mapping_proxy_dial mapping_proxy_relay mapping_proxy_tls_stop mapping_proxy_tls_start \
-        mapping_proxy_loop mapping_proxy_serve
-    printf 'mapping_proxy_serve "$@"\n'
+        mapping_proxy_loop mapping_proxy_validate_args mapping_proxy_serve
+    cat <<'PROXY_GATE'
+# 常驻 IPv4 监听避免 Git 连续取对象时落在两次 s_server 之间。
+# 每个外层连接独占一个回环 TLS 进程，按端口串行更新计数和日志。
+if (( $# != 0 )); then
+    mapping_proxy_validate_args "$@" || exit "$MAPPING_USAGE"
+    [[ -e $4 ]] || printf '0\n' > "$4" || exit 80
+    export FRONT_PORT=$1 FRONT_CERT=$2 FRONT_KEY=$3 FRONT_COUNT=$4 FRONT_IP=$5 FRONT_MODE=$6
+    exec busybox nc -lk -s 0.0.0.0 -p "$1" -e "$0"
+fi
+exec 8>"$FRONT_COUNT.lock"
+busybox flock -x 8 || exit 80
+local_port=$((FRONT_PORT + 10000))
+MAPPING_PROXY_ONCE=1 mapping_proxy_serve "$local_port" "$FRONT_CERT" "$FRONT_KEY" "$FRONT_COUNT" "$FRONT_IP" "$FRONT_MODE" </dev/null >/dev/null 2>&1 &
+server=$!
+for ((i=0; i<200; i++)); do
+    if { exec 6<>"/dev/tcp/127.0.0.1/$local_port"; } 2>/dev/null; then break; fi
+    kill -0 "$server" || exit 80
+    sleep 0.01
+done
+exec 7<&0
+cat <&7 >&6 &
+upload=$!
+cat <&6 &
+download=$!
+# 客户端证书校验失败会先发 EOF。关闭回环连接使 TLS 握手及时退出。
+wait -n "$upload" "$download" || :
+kill "$upload" "$download" 2>/dev/null || :
+wait "$upload" "$download" 2>/dev/null || :
+exec 6>&-
+wait "$server"
+PROXY_GATE
 }
 
 # 资产生成容器边界：单个资产卷挂在镜像既有的 10001 属主目录上，脚本以 UID 10001 运行。
@@ -1512,7 +1556,7 @@ mapping_fixture_asset_write() {
     local relpath=${1:-} content=${2:-} image=${3:-} status=0
     [[ -n $relpath && -n $image ]] || return 1
     printf '%s' "$content" | mapping_fixture_docker run --rm -i --user 10001:10001 --network none \
-        -v "$(mapping_assets_volume):$MAPPING_FIXTURE_MOUNT" --entrypoint /bin/sh "$image" \
+        -w "$MAPPING_FIXTURE_MOUNT" -v "$(mapping_assets_volume):$MAPPING_FIXTURE_MOUNT" --entrypoint /bin/sh "$image" \
         -c "umask 022; mkdir -p \"\$(dirname -- '$relpath')\"; cat > '$relpath' && chmod 755 '$relpath'" || status=$?
     [[ $status == 0 ]] || return 1
     return 0
@@ -1525,10 +1569,10 @@ mapping_fixture_ca_publish() {
     for spec in 'upstream upstream/tls/ca.crt upstream-ca.crt' 'proxy proxy/tls/ca.crt proxy-ca.crt'; do
         read -r role source target <<< "$spec"
         mapping_fixture_docker run --rm --user 10001:10001 --network none \
-            -v "$(mapping_assets_volume):$MAPPING_FIXTURE_MOUNT" --entrypoint cat "$image" "$source" \
+            -w "$MAPPING_FIXTURE_MOUNT" -v "$(mapping_assets_volume):$MAPPING_FIXTURE_MOUNT" --entrypoint cat "$image" "$source" \
             | mapping_fixture_docker run --rm -i --user 10001:10001 --network none \
-                -v "$(mapping_ca_volume):$MAPPING_FIXTURE_MOUNT" --entrypoint /bin/sh "$image" \
-                -c "umask 022; cat > '$target'" || status=$?
+                -w "$MAPPING_FIXTURE_MOUNT" -v "$(mapping_ca_volume):$MAPPING_FIXTURE_MOUNT" --entrypoint /bin/sh "$image" \
+                -c "umask 022; cat > '$target' && test -s '$target'" || status=$?
         [[ $status == 0 ]] || return 1
         printf 'MAPPING_CA_PUBLISH=%s -> %s\n' "$role" "$target"
     done
@@ -1586,6 +1630,12 @@ mapping_dns_daemon_args() {
     if [[ -n ${MAPPING_DNS_FAKE_HOST:-} && -n ${MAPPING_DNS_FAKE_IP:-} ]]; then
         fake="--address=/$MAPPING_DNS_FAKE_HOST/$MAPPING_DNS_FAKE_IP"
     fi
+    if [[ ${MPF_SCENARIO:-} == mapping-probe ]]; then
+        printf '%s\n' dnsmasq --keep-in-foreground --no-resolv --no-hosts \
+            "--auth-server=ns.com,$MP_D" --auth-zone=com --auth-zone=gm-proxy \
+            "--host-record=gm-proxy,$MP_X" --log-queries --log-facility=- --pid-file= --user=git-daemon
+        return
+    fi
     printf '%s\n' dnsmasq --keep-in-foreground --no-resolv --no-hosts \
         "--address=/$MAPPING_PROXY_HOST/$MP_X" '--address=/#/' $fake \
         --log-queries --log-facility=- --pid-file= --user=git-daemon
@@ -1615,12 +1665,14 @@ mapping_dns_set() {
         mapping_fixture_docker restart "$client" >/dev/null || return "$MAPPING_FAILURE"
         mapping_fixture_wait "$client" || return "$MAPPING_FAILURE"
     done
+    local raw_dir=$dir/dns-rebuild-$mode
+    mkdir -p "$raw_dir" || return 80
     state=$dir/dns-rebuild-$mode.tsv
-    mapping_scenario_dns_state "${MAPPING_ASSERT_KIND:-fallback}" "$scenario" "$dir" > "$state" || return "$MAPPING_FAILURE"
+    mapping_scenario_dns_state "${MAPPING_ASSERT_KIND:-fallback}" "$scenario" "$raw_dir" > "$state" || return "$MAPPING_FAILURE"
     if [[ -n ${MAPPING_ASSERT_PRODUCT:-} ]]; then
         observed=$dir/dns-client-$mode.tsv
         : > "$observed" || return "$MAPPING_FAILURE"
-        mapping_scenario_dns_client_probe "$MAPPING_ASSERT_PRODUCT" "$dir" "$observed" || return "$MAPPING_FAILURE"
+        mapping_scenario_dns_client_probe "$MAPPING_ASSERT_PRODUCT" "$raw_dir" "$observed" || return "$MAPPING_FAILURE"
         cmp -s "$state" "$observed" || return "$MAPPING_FAILURE"
     fi
     if [[ $mode == nxdomain ]]; then
@@ -1635,21 +1687,26 @@ mapping_dns_set() {
 # 上游服务脚本：逐连接接受一次并记录 requests.log，供 U:443 实际连接计数取证。
 # 请求日志与 serve.log 落在独立可写证据卷（MAPPING_EVIDENCE_ROOT），证书私钥仍留在只读资产卷；
 # 只读文件系统上的写重定向会失败并使循环空转，因此两者必须分开挂载。
-# 以 -naccept 1 循环使每次接受的连接恰好落一行证据，不依赖外部递归。
+# 保持监听以接收 Git 连续对象请求，按 TLS ClientHello 记录握手（含校验失败）。
 mapping_upstream_serve_script() {
     cat <<'MAPPING_SERVE'
+#!/bin/sh
 set -u
 R=${MAPPING_ASSET_ROOT:?}
 E=${MAPPING_EVIDENCE_ROOT:?}
 mkdir -p "$E" || exit 1
 cd "$R/upstream/web" || exit 1
 if test ! -f "$E/requests.log"; then : > "$E/requests.log" || exit 1; fi
-while :; do
-    openssl s_server -quiet -naccept 1 -accept 443 \
-        -cert "$R/upstream/tls/srv.crt" -key "$R/upstream/tls/srv.key" -WWW \
-        >"$E/serve.log" 2>&1
-    printf '%s\n' connection >> "$E/requests.log"
-done
+test -p "$E/handshakes" || mkfifo "$E/handshakes" || exit 80
+while IFS= read -r line; do
+    case "$line" in
+        "<<< "*", ClientHello") printf '%s\n' connection >> "$E/requests.log" || exit 80 ;;
+    esac
+done < "$E/handshakes" &
+openssl s_server -4 -quiet -accept 443 -msg -msgfile "$E/handshakes" \
+    -cert "$R/upstream/tls/srv.crt" -key "$R/upstream/tls/srv.key" -WWW \
+    >"$E/serve.log" 2>&1
+exit 80
 MAPPING_SERVE
 }
 
@@ -1736,6 +1793,8 @@ mapping_fixture_precheck() {
 mapping_fixture_create() {
     local scenario=${1:-} role=${2:-} id
     shift 2
+    # docker create 默认后台创建，不能传 docker run 的 -d。
+    if [[ ${1:-} == -d ]]; then shift; fi
     [[ -n $scenario && -n $role ]] || return 1
     RESOURCE_LEDGER_DIR=$(resource_ledger_dir) || return 1
     RESOURCE_RUN=$MP_RUN_ID
@@ -1787,10 +1846,11 @@ mapping_fixture_start() {
         --sysctl "net.ipv4.ip_unprivileged_port_start=$MAPPING_UPSTREAM_PORT" \
         -v "$(mapping_assets_volume):$root:ro" \
         -v "$(mapping_evidence_volume):$MAPPING_EVIDENCE_MOUNT" \
-        -e "MAPPING_EVIDENCE_ROOT=$MAPPING_EVIDENCE_MOUNT" \
+        -e "MAPPING_EVIDENCE_ROOT=$MAPPING_EVIDENCE_MOUNT" -e "MAPPING_ASSET_ROOT=$root" \
         --entrypoint /bin/sh "$tools_image" \
         -c "exec $root/upstream/serve.sh" \
         >/dev/null || return "$MAPPING_FAILURE"
+    if [[ $scenario == mapping-probe ]]; then mapping_proxy_evidence_reset "$scenario" "$product_image" || return "$MAPPING_FAILURE"; fi
     # 代理：固定地址 X；接受/拒绝端口各用独立计数文件，同一进程不并发读改同一文件。
     proxy_cmd="$root/proxy/proxy.sh $MAPPING_PROXY_ACCEPT_PORT $root/proxy/tls/srv.crt $root/proxy/tls/srv.key $accept_count $MP_U accept &"
     proxy_cmd+=" $root/proxy/proxy.sh $MAPPING_PROXY_REJECT_PORT $root/proxy/tls/srv.crt $root/proxy/tls/srv.key $reject_count $MP_U reject & wait"

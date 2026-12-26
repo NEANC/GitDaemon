@@ -6,6 +6,42 @@ source "$HERE/docker-mapping-assertions.sh"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
+# 在没有 jq 的本地回归环境中提供校验夹具需要的最小 JSON 解析器。
+if ! command -v jq >/dev/null 2>&1; then
+    jq() {
+        local expression path run scenario content value
+        while [[ $# -gt 0 ]]; do
+            case $1 in
+                -e|-r) shift ;;
+                --arg) [[ $# -ge 3 ]] || return 2; [[ $2 == run ]] && run=$3; [[ $2 == scenario ]] && scenario=$3; shift 3 ;;
+                *) expression=$1; path=$2; break ;;
+            esac
+        done
+        [[ -n ${expression:-} && -n ${path:-} ]] || return 2
+        content=$(cat "$path") || return 1
+        [[ $content == \[*\] && $content == *'"Id":"'* ]] || return 1
+        case $expression in
+            '.') return 0 ;;
+            'if type == "array" and length == 1 then .[0].Id // empty else empty end')
+                value=$(sed -n 's/.*"Id":"\([^"]*\)".*/\1/p' "$path")
+                [[ -n $value ]] || return 1
+                printf '%s\n' "$value"
+                ;;
+            '.[0].Name // empty')
+                value=$(sed -n 's/.*"Name":"\([^"]*\)".*/\1/p' "$path")
+                [[ -n $value ]] || return 1
+                printf '%s\n' "$value"
+                ;;
+            *gitdaemon.run*)
+                grep -Fq '"gitdaemon.run":"'"$run"'"' "$path" || return 1
+                grep -Fq '"gitdaemon.scenario":"'"$scenario"'"' "$path" || return 1
+                grep -Fq '"gitdaemon.role":"product"' "$path" || return 1
+                ;;
+            *) return 2 ;;
+        esac
+    }
+fi
+
 profile_write() {
     printf 'schema_version\t1\nrun_id\tmtest\ncidr\t140.82.112.0/24\ngateway\t140.82.112.1\nP\t140.82.112.10\nU\t140.82.112.11\nX\t140.82.112.12\nD\t140.82.112.13\nN\t140.82.112.14\nnetwork_name\tgm-mtest-m-net\nbridge\tmmtest\n' > "$1"
 }
@@ -54,6 +90,7 @@ isolation_produces_and_consumes_five_bound_cases() (
     resource_crosscheck() { return 0; }
     resource_verify_object() { [[ $1 == container && $2 == "$product_id" && $3 == mapping-fallback-isolation && $4 == product ]]; }
     mapping_control_request() {
+        [[ $1 == mapping-routes && $2 == g1 && $3 == net-one && $4 == "$MP_PROFILE_SHA256" ]] && return 0
         [[ $1 == mapping-snapshot && $2 == g1 && $3 == net-one && $4 == "$MP_PROFILE_SHA256" && ${5:-} == "$MAPPING_ASSERT_TARGET" ]] || return 65
         count=$((count + 1)); CONTROL_SEQ=$count
         snapshot_write "$root/mapping-snapshot-$count.rules" "$((count % 5 == 0 ? 20 : 10))"
@@ -81,7 +118,7 @@ isolation_produces_and_consumes_five_bound_cases() (
         else
             output='connection refused'; status=7
             [[ $1 != host-input ]] || port=49383
-            mapping_probe_record "$2/negative/command.tsv" g1 net-one "$1" "$count" "$status" "$output" exec gm-mtest-witness sh -c "printf '%s' '$token' | busybox nc -w 2 '$dest' '$port'"
+            mapping_probe_record "$2/negative/command.tsv" g1 net-one "$1" "$count" "$status" "$output" exec gm-mtest-witness sh -c "printf '%s' '$token' | busybox nc -w 2 '$dest' '$port' | { IFS= read -r -n 1 byte || { echo 'echo timed out' >&2; exit 1; }; printf '%s' \"\$byte\"; }"
         fi
         printf '%s\n' "$output"
     }
@@ -463,6 +500,7 @@ isolation_stop_failure_restores_or_blocks() (
     mapping_receiver_probe() { probes=$((probes + 1)); [[ $paused == 0 ]] || return 80; }
     mapping_receiver_witness_counts() { printf '0\n0\n0\n0\n'; }
     mapping_control_request() {
+        [[ $1 == mapping-routes && $2 == g1 && $3 == net-one && $4 == "$MP_PROFILE_SHA256" ]] && return 0
         [[ $1 == mapping-snapshot && ${5:-} == cross-network ]] || return 65
         [[ $mode != snapshot_failure || $paused == 0 ]] || return 77
         CONTROL_SEQ=$(( ${CONTROL_SEQ:-0} + 1 ))

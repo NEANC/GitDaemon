@@ -128,6 +128,7 @@ gm_deploy_main() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --help|-h) usage; return 0 ;;
+            --ssh|--ssh-key|--ssh-key=*) gm_error '仅支持 HTTPS，请删除旧的私钥和远程登录参数'; return 2 ;;
             --install|--init|--resume)
                 [[ -z $mode ]] || { gm_error '安装、初始化与恢复模式只能选择一个'; return 2; }
                 mode=$1; shift ;;

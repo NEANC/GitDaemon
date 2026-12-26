@@ -7,6 +7,14 @@ GUARD_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 [[ ! -f $GUARD_DIR/docker-resource-ledger.sh ]] || source "$GUARD_DIR/docker-resource-ledger.sh"
 [[ ! -f $GUARD_DIR/docker-mapping-fixture.sh ]] || source "$GUARD_DIR/docker-mapping-fixture.sh"
 [[ ! -f $GUARD_DIR/docker-network-fixture.sh ]] || source "$GUARD_DIR/docker-network-fixture.sh"
+# 绑定后包括日志、清理和 READY 在内的所有查询均走已核验的端点。
+docker() {
+    if [[ ${GUARD_BOUND:-0} == 1 ]]; then
+        validation_docker "$@"
+    else
+        command docker "$@"
+    fi
+}
 OWN_RULES=() OWN_CHAINS=() OWN_NS_RULES=() OWN_NS_CHAINS=()
 PENDING_SIGNAL=0
 GUARD_BOUND=0
@@ -14,6 +22,7 @@ GUARD_SOURCE=''
 GUARD_MANIFEST=''
 GUARD_ATTESTATION=''
 GUARD_PROFILE=''
+GUARD_MAPPING_RULES_START=''
 # 仅在所有权登记及启动握手安全点处理可捕获信号。
 guard_signal_checkpoint() {
     if (( PENDING_SIGNAL != 0 )); then exit "$PENDING_SIGNAL"; fi
@@ -290,9 +299,12 @@ guard_runner_command() {
                 extra+=(IT_MAPPING_SCENARIO="${mode#mapping-}")
                 net="gm-$run-m-net"
                 routing="--$mode"
+                [[ $mode != mapping-probe ]] || extra+=(IT_EVIDENCE_DIR="$evidence/probe")
             fi
             script+=$'\n''source "$1/tests/docker-validation-environment.sh"'
             script+=$'\n''validation_environment_verify "$2" "$3" || exit $?'
+            script+=$'\n''docker() { validation_docker "$@"; }'
+            script+=$'\n''export -f docker'
             script+=$'\n''validation_docker info -f '"'"'{{.ID}}'"'"' >/dev/null || exit $?'
             script+=$'\n'"exec bash \"\$1/tests/test-docker-network.sh\" $routing"
             printf '%q ' env -u VE_DOCKER_ENDPOINT "${filter[@]}" IT_RUN_ID="$run" IT_EVIDENCE_DIR="$evidence" IT_NETWORK="$net" IT_WITNESS_NETWORK="gm-$run-w-net" IT_DNS_IP=172.30.243.53 IT_TOOLS_IMAGE="$tools" IT_PRODUCT_IMAGE="$image" IT_NETWORK_GUARD_READY=1 GUARD_RUNNER_MANIFEST="$manifest" GUARD_RUNNER_ATTESTATION="$attestation" "${extra[@]}" bash -c "$script" _ "$source" "$manifest" "$attestation"
@@ -533,7 +545,7 @@ guard_mapping_control_prepare() {
 guard_mapping_ready_activate() {
     local generation=$1 network_id=$2 profile_sha256=$3 state
     guard_mapping_generation mapping-ready "$generation" "$network_id" "$profile_sha256" || return $?
-    rules_start=${#OWN_RULES[@]}
+    GUARD_MAPPING_RULES_START=${#OWN_RULES[@]}
     guard_mapping_rules "$GUARD_PROFILE" "$network_id" || return $?
     guard_mapping_witness_install || return 80
     IT_CONTROL_DIR=$E/control
@@ -543,7 +555,27 @@ guard_mapping_ready_activate() {
     return 0
 }
 
-# 统一处理专用 mapping 与 full 的三类 mapping 控制请求，并在成功后写 ACK。
+# internal 网络不提供默认路由。仅在登记的 P 命名空间里添加两个见证目标，随容器回收。
+guard_mapping_routes() {
+    local network=$1 facts id role scenario pid address net dest
+    id=$(docker network inspect -f '{{range $id, $c := .Containers}}{{println $id $c.IPv4Address}}{{end}}' "$network" |
+        awk -F '[ /]' -v ip="$MP_P" '$2 == ip {print $1}') || return 80
+    [[ $id =~ ^[0-9a-f]{64}$ ]] || return 80
+    facts=$(docker inspect -f '{{index .Config.Labels "gitdaemon.role"}}|{{index .Config.Labels "gitdaemon.scenario"}}|{{.State.Pid}}|{{range .NetworkSettings.Networks}}{{.IPAddress}}|{{.NetworkID}}{{end}}' "$id") || return 80
+    IFS='|' read -r role scenario pid address net <<< "$facts"
+    [[ ( $role == product || $role == probe ) && $pid =~ ^[1-9][0-9]*$ && $address == "$MP_P" && $net == "$network" ]] || return 80
+    RESOURCE_RUN=$RUN resource_ledger_load "$E/control/resources" || return 80
+    [[ ${RESOURCE_LEDGER_ACTIVE["container|$id"]:-} == *"|$scenario|$role|"*"|$RUN" ]] || return 80
+    RESOURCE_RUN=$RUN resource_verify_object container "$id" "$scenario" "$role" '' || return 80
+    [[ $(readlink "/proc/$pid/ns/net") != "$(readlink /proc/self/ns/net)" ]] || return 80
+    for dest in 172.30.244.53 172.30.243.1; do
+        nsenter -t "$pid" -n ip -4 route add "$dest/32" via "$MP_GATEWAY" || return 80
+    done
+    nsenter -t "$pid" -n ip -4 route show > "$E/routes-$id" || return 80
+    ! grep -q '^default' "$E/routes-$id"
+}
+
+# 统一处理专用 mapping 与 full 的控制请求，并在成功后写 ACK。
 guard_mapping_request_handle() {
     local request=$1 generation=$2 network_id=$3 profile_sha256=$4 nonce=$5 target=${6:-}
     [[ -n $nonce && $nonce != "$last_nonce" ]] || return 65
@@ -554,7 +586,13 @@ guard_mapping_request_handle() {
             guard_mapping_generation "$request" "$generation" "$network_id" "$profile_sha256" || return $?
             guard_mapping_snapshot "$seq" "$generation" "$network_id" "$profile_sha256" "$target" || return $?
             ;;
-        mapping-release) guard_mapping_release "$generation" "$network_id" "$profile_sha256" "$rules_start" || return $? ;;
+        mapping-routes)
+            guard_mapping_generation mapping-snapshot "$generation" "$network_id" "$profile_sha256" || return $?
+            guard_mapping_routes "$network_id" || return 80
+            ;;
+        mapping-release)
+            [[ -n ${GUARD_MAPPING_RULES_START:-} ]] || return 65
+            guard_mapping_release "$generation" "$network_id" "$profile_sha256" "$GUARD_MAPPING_RULES_START" || return $? ;;
         *) return 65 ;;
     esac
     [[ -n ${GUARD_MAPPING_CONTROL_IDENTITY:-} ]] || return 80
@@ -616,6 +654,9 @@ guard_mapping_main() {
     mkdir -p "$E"
     chmod 755 "$E"
     guard_mapping_control_prepare || return $?
+    if [[ $mode == mapping-probe ]]; then
+        mkdir "$E/probe" && chown "$RUNNER" "$E/probe" || return 80
+    fi
     printf '%s\n' "$existing" > "$E/subnets-before.txt"
     sha256sum "$source"/tests/*.sh "$source"/tests/docker-dns-tools.Dockerfile "$source"/Dockerfile "$source"/compose.yml > "$E/inputs.sha256" || return 80
     sha256sum "$E/inputs.sha256" | cut -d' ' -f1 > "$E/inputs.sha256.digest" || return 80
@@ -657,7 +698,7 @@ guard_mapping_main() {
         if [[ -f $E/control/request-$seq ]]; then
             read -r request generation netid sha target nonce < "$E/control/request-$seq"
             case "$request" in
-                mapping-ready|mapping-release)
+                mapping-ready|mapping-routes|mapping-release)
                     guard_mapping_request_handle "$request" "$generation" "$netid" "$sha" "$target" || exit $?
                     [[ $request != mapping-ready ]] || ready=1
                     [[ $request != mapping-release ]] || ready=0
@@ -827,7 +868,7 @@ guard_main() {
         if [[ -f $E/control/request-$seq ]]; then
             read -r request token netid sha nonce < "$E/control/request-$seq"
             case "$request" in
-                mapping-ready|mapping-snapshot|mapping-release)
+                mapping-ready|mapping-routes|mapping-snapshot|mapping-release)
                     guard_full_mapping_request "$(cat "$E/control/request-$seq")" || exit $?
                     ;;
                 witness)

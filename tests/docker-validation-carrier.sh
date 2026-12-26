@@ -25,7 +25,17 @@ CARRIER_DOCKERD_READY_ATTEMPTS=${CARRIER_DOCKERD_READY_ATTEMPTS:-100}
 # 外部事实边界。
 carrier_now_epoch() { date +%s; }
 carrier_current_uid() { id -u; }
-carrier_host_machine_id() { tr -d '[:space:]' < /etc/machine-id; }
+carrier_host_machine_id() {
+    if [[ -e /etc/machine-id ]]; then
+        tr -d '[:space:]' < /etc/machine-id
+    else
+        # 无 machine-id 的 Alpine 以本机公开主机密钥的 SHA-256 标识主机。
+        local pub=/etc/ssh/ssh_host_ed25519_key.pub digest
+        [[ -f $pub && ! -L $pub && $(stat -c '%u %a' "$pub") =~ ^0\ (644|444)$ ]] || return 77
+        digest=$(sha256sum "$pub") || return 77
+        printf '%s\n' "${digest%% *}"
+    fi
+}
 carrier_host_boot_id() { tr -d '[:space:]' < /proc/sys/kernel/random/boot_id; }
 carrier_current_namespace() { stat -Lc '%d %i' /proc/self/ns/net; stat -Lc '%d %i' /proc/self/ns/mnt; }
 carrier_host_namespace() { stat -Lc '%d %i' /proc/1/ns/net; stat -Lc '%d %i' /proc/1/ns/mnt; }
@@ -49,8 +59,10 @@ carrier_archive_config_sha256() { ( set -o pipefail; tar -xOf "$1" "$2" | sha256
 carrier_archive_image_id() {
     local config digest
     config=$(carrier_archive_manifest "$1" | python3 -c 'import json,sys; entries=json.load(sys.stdin); print(entries[0]["Config"] if isinstance(entries,list) and len(entries)==1 else "")') || return 1
-    [[ $config =~ ^[0-9a-f]{64}\.json$ ]] || return 1
+    # Docker 新版使用 OCI blob 路径，旧版使用摘要命名的 JSON 文件。
+    [[ $config =~ ^[0-9a-f]{64}\.json$ || $config =~ ^blobs/sha256/[0-9a-f]{64}$ ]] || return 1
     digest=$(carrier_archive_config_sha256 "$1" "$config") || return 1
+    config=${config##*/}
     [[ $digest == "${config%.json}" ]] || return 1
     printf 'sha256:%s\n' "${config%.json}"
 }
@@ -59,6 +71,12 @@ carrier_runtime_root() { printf '/run/gitdaemon-validation\n'; }
 carrier_holder_namespace() { stat -Lc '%d %i' "/proc/$1/ns/net"; stat -Lc '%d %i' "/proc/$1/ns/mnt"; }
 carrier_start_holder() { unshare --net --mount --propagation private sleep infinity >/dev/null 2>&1 & printf '%s\n' "$!"; }
 carrier_start_dockerd() { local holder=$1; shift; nsenter --target "$holder" --net --mount -- "$@" >/dev/null 2>&1 & printf '%s\n' "$!"; }
+# 为私有 dockerd 准备映射夹具使用的宿主发布地址，地址只存在于 carrier 的网络命名空间。
+carrier_prepare_holder_network() {
+    local holder=$1
+    carrier_effect nsenter --target "$holder" --net -- ip link set lo up || return $?
+    carrier_effect nsenter --target "$holder" --net -- ip -4 addr add 172.30.243.1/32 dev lo || return $?
+}
 carrier_process_alive() { kill -0 "$1" 2>/dev/null; }
 carrier_sleep() { sleep "$1"; }
 carrier_stop_process() { kill -TERM "$1" 2>/dev/null || return 0; }
@@ -257,7 +275,8 @@ carrier_create() {
     run_dir=$runtime_root/$CARRIER_RUN_ID
     [[ ! -e $run_dir ]] || return 77
     mkdir -p "$state_dir" "$run_dir" || { carrier_create_rollback '' '' "$state_dir" "$run_dir"; return 80; }
-    carrier_configure_directory "$state_dir" 0 0 700 || { carrier_create_rollback '' '' "$state_dir" "$run_dir"; return 80; }
+    # runner 需要穿过状态目录访问其下的 guard 证据目录，目录本身只开放遍历权限。
+    carrier_configure_directory "$state_dir" 0 "$CARRIER_RUNNER_GID" 710 || { carrier_create_rollback '' '' "$state_dir" "$run_dir"; return 80; }
     carrier_configure_directory "$run_dir" 0 "$CARRIER_RUNNER_GID" 710 || { carrier_create_rollback '' '' "$state_dir" "$run_dir"; return 80; }
     approval_copy=$state_dir/approval.tsv
     cp -- "$approval" "$approval_copy" || { carrier_create_rollback '' '' "$state_dir" "$run_dir"; return 80; }
@@ -268,9 +287,10 @@ carrier_create() {
     holder_start=$(carrier_proc_starttime "$holder") || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
     namespace=$(carrier_holder_namespace "$holder" | tr '\n' ' ') || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
     read -r net_device net_inode mnt_device mnt_inode <<< "$namespace"
+    carrier_prepare_holder_network "$holder" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
     data_root=$state_dir/docker-data; exec_root=$run_dir/docker-exec
     mkdir -p "$data_root" "$exec_root" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
-    printf '{"storage-driver":"vfs"}\n' > "$state_dir/daemon.json" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
+    printf '{"storage-driver":"vfs","features":{"containerd-snapshotter":false}}\n' > "$state_dir/daemon.json" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
     chmod 600 "$state_dir/daemon.json" || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
     endpoint=unix://$run_dir/docker.sock; socket=$run_dir/docker.sock
     dockerd=$(carrier_start_dockerd "$holder" dockerd --config-file "$state_dir/daemon.json" --data-root "$data_root" --exec-root "$exec_root" --pidfile "$run_dir/dockerd.pid" --host "$endpoint" --containerd-namespace "gitdaemon-$CARRIER_RUN_ID" --containerd-plugins-namespace "gitdaemon-$CARRIER_RUN_ID-plugins") || { carrier_create_rollback "$holder" '' "$state_dir" "$run_dir"; return 80; }
@@ -478,7 +498,7 @@ carrier_run() {
             carrier_host_inventory_compare "$(dirname "$state")" || compared=$?
         fi
     fi
-    carrier_write_final "$evidence" "$primary" "$cleanup" "$inventory" "$compared" "$state" || final=$?
+    carrier_write_final "$evidence" "$primary" "$cleanup" "$inventory" "$compared" "$state" "$profile" || final=$?
     (( primary == 0 )) || return "$primary"
     (( cleanup == 0 && inventory == 0 )) || return 2
     (( compared == 0 )) || return "$compared"
@@ -679,7 +699,7 @@ carrier_residual_count() {
 }
 
 carrier_write_final() {
-    local evidence=$1 primary=$2 cleanup=$3 inventory=$4 compared=$5 state=${6:-} residual=unknown host=FAIL carrier_status=$3 count
+    local evidence=$1 primary=$2 cleanup=$3 inventory=$4 compared=$5 state=${6:-} profile_path=${7:-} residual=unknown host=FAIL carrier_status=$3 count
     local status=$evidence/control/carrier-final.tsv guard=$evidence/guard-final.tsv
     [[ -d $evidence && ! -L $evidence ]] || return 2
     rm -f -- "$evidence/control/mapping-full-summary.tsv" "$evidence/control/mapping-full-finalized.tsv" || return 2
@@ -693,11 +713,19 @@ carrier_write_final() {
     mv -- "$status.tmp" "$status" || return 2
     (( primary == 0 && cleanup == 0 && inventory == 0 && compared == 0 )) && [[ $residual == 0 ]] || return 1
     [[ -f $guard && ! -L $guard ]] || return 1
-    carrier_finalize "$evidence/control" "$guard" "$status"
+    carrier_finalize "$evidence/control" "$guard" "$status" "$profile_path"
 }
 
+# 载体收尾加载映射档案校验器，并绑定本轮冻结 profile 后发布最终汇总。
 carrier_finalize() {
+    local profile_path=${4:-${MAPPING_PROFILE:-${profile:-}}}
+    source "$(dirname "${BASH_SOURCE[0]}")/docker-network-fixture.sh" || return 2
+    source "$(dirname "${BASH_SOURCE[0]}")/docker-mapping-fixture.sh" || return 2
     source "$(dirname "${BASH_SOURCE[0]}")/docker-mapping-assertions.sh" || return 2
+    [[ -n $profile_path ]] || return 2
+    MAPPING_PROFILE=$profile_path
+    IT_CONTROL_DIR=$1
+    MAPPING_INPUT_ROOT=${1%/control}
     mapping_finalize "$@"
 }
 
@@ -847,7 +875,9 @@ carrier_host_inventory_normalize() {
     local name=$1 path=$2
     case "$name" in
         iptables|ip6tables)
-            sed -E '/^# (Generated|Completed) /d; s/^\[[0-9]+:[0-9]+\][[:space:]]*//' "$path" ;;
+            sed -E '/^# (Generated|Completed) /d; s/\[[0-9]+:[0-9]+\]//g; s/^[[:space:]]+//' "$path" ;;
+        address4|address6)
+            sed -E 's/valid_lft [0-9]+sec/valid_lft finite/g; s/preferred_lft [0-9]+sec/preferred_lft finite/g' "$path" ;;
         containers|networks|volumes|images) LC_ALL=C sort -u "$path" ;;
         *) cat "$path" ;;
     esac
@@ -901,7 +931,7 @@ carrier_host_inventory() {
     identity=$(carrier_host_namespace | tr '\n' ' ')
     socket=$(carrier_host_socket_facts) || return 77
     read -r socket_device socket_inode socket_uid socket_gid socket_mode socket_realpath <<< "$socket"
-    [[ $socket_realpath == /var/run/docker.sock && $socket_uid == 0 && $socket_mode =~ ^0?660$ ]] || return 77
+    [[ ( $socket_realpath == /var/run/docker.sock || $socket_realpath == /run/docker.sock ) && $socket_uid == 0 && $socket_mode =~ ^0?660$ ]] || return 77
     daemon=$(carrier_host_daemon_id) || return 80
     [[ -n $daemon ]] || return 80
     if [[ $phase == after ]]; then
