@@ -62,17 +62,20 @@ dockerfile_no_root_or_unsafe() {
     return 0
 }
 
-# 固定 Alpine 版本、设置非零 UID 且不使用浮动 latest。
-dockerfile_pins_identity() {
-    grep -Eq '^FROM alpine:3\.[0-9]+' "$ROOT/Dockerfile" || return 1
-    ! grep -Eq ':latest' "$ROOT/Dockerfile" || return 1
-    grep -Fq 'USER 10001:10001' "$ROOT/Dockerfile" || return 1
+# 产品和工具使用同一个 Alpine 标签，避免混用不同发行分支的依赖。
+dockerfile_uses_latest_alpine() {
+    grep -Fxq 'FROM alpine:latest AS builder' "$ROOT/Dockerfile" || return 1
+    grep -Fxq 'FROM alpine:latest AS deps' "$ROOT/tests/docker-dns-tools.Dockerfile" || return 1
     return 0
 }
 
-# 基础镜像以 linux/amd64 平台 manifest 摘要固定，避免浮动标签。
-dockerfile_pins_digest() {
-    grep -Eq '^FROM alpine:3\.[0-9]+@sha256:[0-9a-f]{64}' "$ROOT/Dockerfile" || return 1
+# 产品构建、运行和工具阶段都只能声明应用账户。
+dockerfile_pins_identity() {
+    local file
+    for file in "$ROOT/Dockerfile" "$ROOT/tests/docker-dns-tools.Dockerfile"; do
+        [[ $(grep -c '^USER 10001:10001$' "$file") == 2 ]] || return 1
+        ! grep '^USER ' "$file" | grep -Fvx 'USER 10001:10001' || return 1
+    done
     return 0
 }
 
@@ -344,8 +347,8 @@ check 'test_startup_no_network_before_checks' test_startup_no_network_before_che
 check '容器脚本通过 Bash 语法检查' docker_scripts_syntax
 check '每个执行阶段的 RUN 之前已设置 USER' dockerfile_user_before_run
 check 'Dockerfile 无 root 执行、提权与不安全校验开关' dockerfile_no_root_or_unsafe
-check 'Dockerfile 固定 Alpine 版本与非零 UID' dockerfile_pins_identity
-check 'Dockerfile 固定 linux/amd64 基础镜像摘要' dockerfile_pins_digest
+check '产品和工具均使用 alpine:latest' dockerfile_uses_latest_alpine
+check '产品和工具均使用非零应用账户' dockerfile_pins_identity
 check '构建期烘焙程序层安装记录' dockerfile_bakes_program_layer
 check 'Dockerfile 不携带测试夹具、版本库与文档' dockerfile_excludes_sensitive
 check '依赖包集合完整且不含 SSH 组件' assemble_packages_ok

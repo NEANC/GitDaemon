@@ -16,7 +16,7 @@ if grep -Eq '(^|[[:space:]])(docker[[:space:]]+(build|buildx|run|image|load|crea
 grep -Fq 'rootlesskit ' ci/build.sh
 grep -Fq 'type=oci,' ci/build.sh
 grep -Fq 'FROM runtime' tests/docker-dns-tools.Dockerfile
-grep -Fq 'bind-tools=9.20.30-r0' tests/docker-dns-tools.Dockerfile
+grep -Fq ' dnsmasq bind-tools ' tests/docker-dns-tools.Dockerfile
 printf 'PASS 构建身份、输入及测试镜像边界\n'
 
 # 用真实子进程复现 BuildKit 收到 TERM 后的退出状态，故障和残留仍须阻断构建。

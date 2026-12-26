@@ -1,9 +1,8 @@
 # Git 镜像加速节点镜像：非 root 组装依赖树，运行时只使用 UID 10001。
 # 所有执行命令的阶段在首条 RUN 之前固定 USER 10001:10001，任何 RUN 都不以 UID 0 执行。
 
-# 构建阶段：在固定 Alpine 版本上以非 root 身份组装可执行依赖树并补齐缺口。
-# 基础镜像以 linux/amd64 平台 manifest 摘要固定，避免浮动标签导致构建不可复现（摘要对应 alpine:3.24.2）。
-FROM alpine:3.24@sha256:d56c381f961d307a21b3ca004cf1e3910f106644aefb1f43e654c8a56c4fd395 AS builder
+# 构建阶段使用 Alpine 最新稳定版，以非 root 身份组装依赖树。
+FROM alpine:latest AS builder
 
 # 以 COPY 声明式提供构建输入并声明归属，建立构建用户可写目录；此时尚未执行任何命令。
 COPY --chown=10001:10001 docker/assemble-deps.sh /work/assemble-deps.sh

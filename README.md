@@ -329,7 +329,7 @@ docker build --tag "ghcr.io/neanc/git-daemon:$IMAGE_TAG" .
 docker compose up -d
 ```
 
-Dockerfile 基于固定 Alpine manifest 组装依赖，所有 `RUN` 前均设置 UID/GID `10001:10001`，最终镜像来自 `scratch`；当前基础摘要对应 `linux/amd64`，不要据此承诺多架构可用。精确部署可在部署配置中将完整 `image` 替换为已核实的 `ghcr.io/neanc/git-daemon@sha256:...`；不能直接把摘要填进只拼接标签的 `IMAGE_TAG`。
+产品和 DNS 工具镜像都基于 `alpine:latest` 组装依赖。运行层沿用基础镜像的实际发行版本，所有 `RUN` 前均设置 UID/GID `10001:10001`，最终产品镜像来自 `scratch`。基础镜像和软件包会随时间变化，部署时请将 `IMAGE_TAG` 设为已验证的发布标签。
 
 ### 自动构建与发布
 

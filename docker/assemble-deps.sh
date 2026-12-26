@@ -6,8 +6,7 @@
 
 set -eu
 
-# 固定参数：Alpine 版本、应用用户与组、默认时区、包集合、必需命令与禁止路径。
-ALPINE_VERSION=3.24.2
+# 应用用户与组、默认时区、包集合、必需命令与禁止路径。
 APP_USER=git-daemon
 APP_GROUP=git-daemon
 APP_UID=10001
@@ -212,17 +211,11 @@ ensure_baselayout_files() {
         printf '%s\n' '127.0.0.1 localhost' '::1 localhost' > "$root/etc/hosts" || die '无法写入 /etc/hosts'
     fi
     if [ ! -e "$root/etc/alpine-release" ]; then
-        printf '%s\n' "$ALPINE_VERSION" > "$root/etc/alpine-release" || die '无法写入 /etc/alpine-release'
+        cp /etc/alpine-release "$root/etc/alpine-release" || die '无法复制 /etc/alpine-release'
     fi
     if [ ! -e "$root/etc/os-release" ]; then
-        printf '%s\n' \
-            'NAME="Alpine Linux"' \
-            'ID=alpine' \
-            "VERSION_ID=$ALPINE_VERSION" \
-            "PRETTY_NAME=\"Alpine Linux v${ALPINE_VERSION%.*}\"" \
-            'HOME_URL="https://alpinelinux.org/"' \
-            'BUG_REPORT_URL="https://gitlab.alpinelinux.org/alpine/aports/-/issues"' \
-            > "$root/etc/os-release" || die '无法写入 /etc/os-release'
+        # 基础镜像的 os-release 可能指向未被复制到运行层的文件。
+        cp -L /etc/os-release "$root/etc/os-release" || die '无法复制 /etc/os-release'
     fi
     return 0
 }
