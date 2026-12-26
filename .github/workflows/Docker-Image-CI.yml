@@ -17,7 +17,7 @@ jobs:
       github.repository == 'NEANC/GitDaemon' && github.actor == 'NEANC' &&
       github.ref == 'refs/heads/codex/full-pr2' &&
       inputs.candidate == '3cb8be8816001f0f7622d8b7b1c6f19f225854bf'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 340
     env:
       CANDIDATE_SHA: ${{ inputs.candidate }}
@@ -78,7 +78,23 @@ jobs:
         env:
           GITDAEMON_ISOLATED_FULL: enabled
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: bash ci/verify.sh
+        run: |
+          iptables --version
+          bash ci/verify.sh
+      - name: 失败时保留本轮 DNS 见证计数
+        if: failure()
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/results"
+          [[ -f $logs/run-id ]] || exit 0
+          run=$(<"$logs/run-id")
+          [[ $run =~ ^g[0-9a-f]{8}$ ]]
+          for n in 2 3 4 5; do
+            path="/var/lib/gitdaemon-validation/$run/evidence/snapshot-$n.witness"
+            if sudo test -f "$path" && ! sudo test -L "$path"; then
+              sudo cat "$path" > "$logs/snapshot-$n.witness"
+            fi
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
