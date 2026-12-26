@@ -71,6 +71,6 @@ jobs:
           path: |
             ${{ runner.temp }}/oci/context.sha256
             ${{ runner.temp }}/oci/workers.txt
-            ${{ runner.temp }}/oci/buildkit.log
+            ${{ runner.temp }}/oci/build.log
           if-no-files-found: error
           retention-days: 7
