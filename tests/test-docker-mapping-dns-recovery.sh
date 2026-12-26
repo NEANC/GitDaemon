@@ -322,6 +322,15 @@ unreachable_probe_rejects_empty_and_unrelated_failure() {
     rc=0
     mapping_scenario_unreachable_probe product "$dir" || rc=$?
     [[ $rc == 0 && -s $dir/unreachable.log && $(cat "$dir/unreachable.exit") == 7 ]] || return 1
+    # 新旧 curl 超时文案都必须绑定最近一次拨号的目标和退出码。
+    local message
+    for message in 'Connection timed out after 2001 milliseconds' 'Connection timeout after 2001 ms'; do
+        printf '*   Trying %s:443...\ncurl: (28) %s\n' "$MP_N" "$message" > "$dir/unreachable.log"
+        mapping_assert_unreachable_log "$dir/unreachable.log" 28 || return 1
+        if mapping_assert_unreachable_log "$dir/unreachable.log" 7; then return 1; fi
+        printf '*   Trying %s:443...\n*   Trying %s:443...\ncurl: (28) %s\n' "$MP_N" "$MP_U" "$message" > "$dir/unreachable.log"
+        if mapping_assert_unreachable_log "$dir/unreachable.log" 28; then return 1; fi
+    done
     mapping_fixture_docker() { printf 'curl: (7) Failed to connect to %s port 443: Connection refused\n' "$MP_N"; return 28; }
     rc=0
     mapping_scenario_unreachable_probe product "$dir" || rc=$?

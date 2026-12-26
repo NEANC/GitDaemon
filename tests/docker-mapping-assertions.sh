@@ -1182,7 +1182,7 @@ mapping_assert_unreachable_log() {
     [[ -f $file && ! -L $file && -s $file ]] || return 1
     awk -v addr="$MP_N" -v exit_code="$exit_code" '
         $1 == "*" && $2 == "Trying" { tried=($3 == addr ":443...") }
-        tried && /^curl: \(28\) Connection timed out after [0-9]+ milliseconds$/ && exit_code == 28 { found=1 }
+        tried && exit_code == 28 && /^curl: \(28\) Connection (timed out after [0-9]+ milliseconds|timeout after [0-9]+ ms)$/ { found=1 }
         /curl: \((7|28)\)/ && /Failed to connect|Connection (timed out|refused)|connect to .* port 443 failed/ {
             if (exit_code != "" && index($0, "curl: (" exit_code ")") != 1) next
             port = "to " addr " port 443"
