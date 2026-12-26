@@ -19,7 +19,7 @@ jobs:
     outputs:
       key: ${{ steps.source.outputs.key }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -55,7 +55,7 @@ jobs:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
           CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha }}
         run: bash ci/verify.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@v4
         if: always() && steps.source.outcome == 'success'
         with:
           name: verification-${{ github.run_id }}-${{ github.run_attempt }}
@@ -77,7 +77,7 @@ jobs:
       pull-requests: read
       packages: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false

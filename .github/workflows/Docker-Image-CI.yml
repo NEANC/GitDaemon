@@ -23,7 +23,7 @@ jobs:
       SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
       PR: ${{ github.event.pull_request.number || '0' }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@v4
         with:
           repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
           ref: ${{ env.SOURCE }}
@@ -47,21 +47,21 @@ jobs:
           git ls-tree HEAD -- ci tests docker scripts Dockerfile .dockerignore compose.yml .github/workflows
       - name: 构建候选镜像和独立夹具
         run: bash ci/build.sh "$(git rev-parse HEAD)" "$PR" "$RUNNER_TEMP/oci"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@v4
         with:
           name: candidate-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/oci/candidate.tar
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@v4
         with:
           name: tools-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/oci/tools.tar
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: build-evidence-${{ github.run_id }}-${{ github.run_attempt }}
