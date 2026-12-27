@@ -29,12 +29,19 @@ upstream_ca_git_8443_restores_refs() {
         if [[ -f $dir/injected && ! -f $dir/restored ]]; then printf 'wrong-ca' | sha256sum | awk '{print $1}'; else printf 'original-ca' | sha256sum | awk '{print $1}'; fi
     }
     mapping_fixture_docker() {
+        if [[ $3 == cat ]]; then
+            [[ $4 == "$MAPPING_ASSERT_RUN_ROOT/upstream-ca.trace" ]] || return 1
+            printf '%s\n' 'http.c:994 == Info: Establishing HTTP proxy tunnel to github.com:443' \
+                'http.c:994 == Info: CONNECT tunnel established, response 200' \
+                'http.c:994 == Info: TLSv1.3 (OUT), TLS alert, unknown CA (560):'
+            return 0
+        fi
         printf '%s\n' "$*" >> "$dir/calls"
         local n
         n=$(cat "$dir/proxy-count"); printf '%s\n' "$((n+1))" > "$dir/proxy-count"
         n=$(cat "$dir/dial-count"); printf '%s\n' "$((n+1))" > "$dir/dial-count"
         if [[ -f $dir/injected && ! -f $dir/restored ]]; then
-            printf "fatal: unable to access 'https://github.com/acme/demo.git/': SSL certificate problem: unable to get local issuer certificate\n"
+            printf "fatal: unable to access 'https://github.com/acme/demo.git/': TLS connect error: error:00000000:lib(0)::reason(0)\n"
             return 128
         fi
         printf '同步传输路径：配置的 HTTPS 代理\n'
@@ -60,6 +67,12 @@ upstream_ca_git_8443_restores_refs() {
     [[ $(cat "$dir/fsck.exit") == 0 ]] || return 1
     mapping_negative_rejected wrong_upstream_ca fallback "$dir" || return 1
     [[ $MAPPING_ASSERT_REJECT_LAYER == tls-upstream ]] || return 1
+    [[ $(grep -c 'GIT_TRACE_CURL=.*/upstream-ca.trace -e GIT_TRACE_CURL_NO_DATA=1' "$dir/calls") == 1 ]] || return 1
+    # 通用 TLS 错误必须有同一目标的隧道建立记录与客户端签发方告警。
+    for change in '/unknown CA/d' '/response 200/d' 's/(OUT)/(IN)/' 's/github.com:443/other.invalid:443/'; do
+        sed "$change" "$dir/request.failed.log" > "$dir/incomplete.log"
+        if mapping_upstream_ca_git_diagnostic "$dir/incomplete.log"; then return 1; fi
+    done
     printf 'fatal: unable to access https://elsewhere.invalid/: SSL certificate problem: unable to get local issuer certificate\n' > "$dir/request.failed.log"
     rc=0; mapping_negative_rejected wrong_upstream_ca fallback "$dir" || rc=$?
     [[ $rc == 1 ]] || return 1
@@ -150,6 +163,7 @@ upstream_ca_recovery_requires_complete_positive_evidence() {
             if [[ $mode == ca-unchanged ]]; then printf 'original-ca'; elif [[ $mode == ca-not-restored && -f $dir/injected ]]; then printf 'wrong-ca'; elif [[ -f $dir/injected && ! -f $dir/restored ]]; then printf 'wrong-ca'; else printf 'original-ca'; fi | sha256sum | awk '{print $1}'
         }
         mapping_fixture_docker() {
+            if [[ $3 == cat ]]; then return 0; fi
             n=$(cat "$dir/proxy-count"); printf '%s\n' "$((n+1))" > "$dir/proxy-count"
             if [[ $mode != recovery-flat-dial || ! -f $dir/restored ]]; then
                 n=$(cat "$dir/dial-count"); printf '%s\n' "$((n+1))" > "$dir/dial-count"
@@ -425,6 +439,7 @@ upstream_ca_entry_rejects_invalid_git_evidence() {
             if [[ -f $test_root/injected && ! -f $test_root/restored ]]; then printf 'wrong-ca'; else printf 'original-ca'; fi | sha256sum | awk '{print $1}'
         }
         mapping_fixture_docker() {
+            if [[ $3 == cat ]]; then return 0; fi
             n=$(cat "$test_root/proxy-count"); printf '%s\n' "$((n+1))" > "$test_root/proxy-count"
             if [[ $mode != flat-dial || ! -f $test_root/injected || -f $test_root/restored ]]; then
                 n=$(cat "$test_root/dial-count"); printf '%s\n' "$((n+1))" > "$test_root/dial-count"

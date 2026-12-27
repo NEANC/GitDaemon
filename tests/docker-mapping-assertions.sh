@@ -207,19 +207,24 @@ mapping_assert_log_line() {
     awk -v m="$marker" 'index($0, m) { print NR; exit }' "$file"
 }
 
+# 新版 curl 在 HTTPS 隧道内只返回通用错误，须从同次 Git 跟踪中确认客户端拒绝上游 CA。
 mapping_upstream_ca_git_diagnostic() {
     local file=${1:-} target
     [[ -f $file && ! -L $file && -r $file ]] || return 1
     target="fatal: unable to access 'https://$MAPPING_UPSTREAM_HOST/$MAPPING_UPSTREAM_OWNER/$MAPPING_UPSTREAM_REPO.git/': "
-    awk -v target="$target" '
+    awk -v target="$target" -v endpoint="$MAPPING_UPSTREAM_HOST:443" '
+        / == Info: Establishing HTTP proxy tunnel to / { tunnels++; matched=($NF == endpoint) }
+        / == Info: CONNECT tunnel established, response 200$/ { connected=matched }
+        / == Info: TLSv1\.[23] \(OUT\), TLS alert, unknown CA \(560\):$/ { rejected=connected }
         /^fatal: / {
             if (index($0, target) != 1) { invalid = 1; next }
             detail = substr($0, length(target) + 1)
             if (detail == "SSL certificate OpenSSL verify result: unable to get local issuer certificate (20)") found++
             else if (detail ~ /^(SSL certificate problem: )?(unable to get (local )?issuer certificate|self-signed certificate in certificate chain|unable to verify the first certificate)$/) found++
+            else if (detail == "TLS connect error: error:00000000:lib(0)::reason(0)") generic++
             else invalid = 1
         }
-        END { exit invalid || found != 1 }
+        END { exit invalid || found + generic != 1 || (generic && (tunnels != 1 || !rejected)) }
     ' "$file"
 }
 
@@ -538,10 +543,15 @@ mapping_scenario_apply_negative() {
 # 真实同步入口取证：完整执行产品入口（含 fetch 后 HEAD 读取），写 sync.log 与 sync.exit。
 mapping_scenario_sync_exec() {
     local kind=${1:-} scenario=${2:-} dir=${3:-} name proxy_url rc=0
+    local -a trace=()
     [[ -n $kind && -n $scenario && -n $dir ]] || return "$MAPPING_ASSERT_FIXTURE"
     name=$(mapping_scenario_product_container "$MAPPING_ASSERT_GENERATION")
     proxy_url=$(mapping_scenario_proxy_url "$kind") || return "$MAPPING_ASSERT_FIXTURE"
-    mapping_fixture_docker exec -e "RUN_ROOT=$MAPPING_ASSERT_RUN_ROOT" \
+    # 跟踪单独落盘，避免调试输出改变产品对传输失败的分类。
+    if [[ $kind == tls && ${MAPPING_TRACE_UPSTREAM_CA:-0} == 1 ]]; then
+        trace=(-e "GIT_TRACE_CURL=$MAPPING_ASSERT_RUN_ROOT/upstream-ca.trace" -e GIT_TRACE_CURL_NO_DATA=1)
+    fi
+    mapping_fixture_docker exec "${trace[@]}" -e "RUN_ROOT=$MAPPING_ASSERT_RUN_ROOT" \
         -e "GIT_SSL_CAINFO=$MAPPING_CLIENT_UPSTREAM_CA" \
         -e "GIT_PROXY_SSL_CAINFO=$MAPPING_CLIENT_PROXY_CA" \
         -e GIT_SMART_HTTP=0 -e ENABLE_HOSTS_UPDATE=yes -e ENABLE_CRON=no \
@@ -550,6 +560,9 @@ mapping_scenario_sync_exec() {
         -e http_proxy= -e HTTP_PROXY= -e https_proxy= -e HTTPS_PROXY= \
         -e all_proxy= -e ALL_PROXY= -e NO_PROXY= -e no_proxy= \
         "$name" "$MAPPING_ASSERT_SYNC_ENTRY" > "$dir/sync.log" 2>&1 || rc=$?
+    if (( ${#trace[@]} )); then
+        mapping_fixture_docker exec "$name" cat "$MAPPING_ASSERT_RUN_ROOT/upstream-ca.trace" >> "$dir/sync.log" || return "$MAPPING_ASSERT_FIXTURE"
+    fi
     printf '%s\n' "$rc" > "$dir/sync.exit" || return "$MAPPING_ASSERT_FIXTURE"
     return 0
 }
@@ -964,7 +977,7 @@ mapping_tls_upstream_ca_run() {
     fi
     if (( evidence_rc == 0 )); then
         printf '%s\n' "$dial_before" > "$dir/upstream.before" || evidence_rc=80
-        rc=$(mapping_tls_product_request "$dir" "$scenario") || evidence_rc=80
+        rc=$(MAPPING_TRACE_UPSTREAM_CA=1 mapping_tls_product_request "$dir" "$scenario") || evidence_rc=80
     fi
     if (( evidence_rc == 0 )); then
         printf '%s\n' "$rc" > "$dir/request.exit" || evidence_rc=80
@@ -1182,7 +1195,7 @@ mapping_assert_unreachable_log() {
     [[ -f $file && ! -L $file && -s $file ]] || return 1
     awk -v addr="$MP_N" -v exit_code="$exit_code" '
         $1 == "*" && $2 == "Trying" { tried=($3 == addr ":443...") }
-        tried && /^curl: \(28\) Connection timed out after [0-9]+ milliseconds$/ && exit_code == 28 { found=1 }
+        tried && exit_code == 28 && /^curl: \(28\) Connection (timed out after [0-9]+ milliseconds|timeout after [0-9]+ ms)$/ { found=1 }
         /curl: \((7|28)\)/ && /Failed to connect|Connection (timed out|refused)|connect to .* port 443 failed/ {
             if (exit_code != "" && index($0, "curl: (" exit_code ")") != 1) next
             port = "to " addr " port 443"
@@ -2036,7 +2049,7 @@ mapping_negative_case_evidence_accept() {
                 grep -aFq 'no servers could be reached' "$sub/negative/raw.log" || return 1
             else
                 { grep -aFq 'refused' "$sub/negative/raw.log" || grep -aFq 'timed out' "$sub/negative/raw.log"; } || return 1
-                { grep -aFq 'timed out' "$sub/probe/raw.log" || grep -aFq 'Timeout' "$sub/probe/raw.log"; } || return 1
+                mapping_curl_timeout_log "$sub/probe/raw.log" || return 1
             fi
             mapping_isolation_raw_log_accept "$sub" negative || return $?
             if [[ $key == dns-tcp ]]; then

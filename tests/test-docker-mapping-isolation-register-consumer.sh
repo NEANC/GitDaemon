@@ -20,8 +20,12 @@ resource_docker() {
             *) return 2 ;;
         esac
     else
-        printf '[{"Id":"%s","Name":"/gm-%s-%s-product","Config":{"Labels":{"gitdaemon.run":"%s","gitdaemon.scenario":"%s","gitdaemon.role":"product"}}}]\n' \
-            "$ID" "$RESOURCE_RUN" "$GENERATION" "$RESOURCE_RUN" "$SCENARIO"
+        # 同一个容器在相邻两次完整查询之间可以改变状态，登记摘要仍须匹配存档。
+        local status=created
+        if [[ -e $WORK/inspected ]]; then status=running; fi
+        : > "$WORK/inspected"
+        printf '[{"Id":"%s","Name":"/gm-%s-%s-product","State":{"Status":"%s"},"Config":{"Labels":{"gitdaemon.run":"%s","gitdaemon.scenario":"%s","gitdaemon.role":"product"}}}]\n' \
+            "$ID" "$RESOURCE_RUN" "$GENERATION" "$status" "$RESOURCE_RUN" "$SCENARIO"
     fi
 }
 
@@ -53,3 +57,12 @@ rm -rf "$RESOURCE_LEDGER_DIR"
 register_generation g1
 sed -i "1s/$(awk -F '\t' 'NR == 1 {print $8}' "$RESOURCE_LEDGER_DIR/ledger.tsv")/$(printf '%064d' 9)/" "$RESOURCE_LEDGER_DIR/ledger.tsv"
 expect_status 1 g1
+
+# 存档写入或账本追加失败时不得报登记成功，也不能持有锁。
+for broken in objects/1-container.json ledger.tsv; do
+    RESOURCE_LEDGER_DIR=$WORK/failure-${broken%%/*}
+    mkdir -p "$RESOURCE_LEDGER_DIR/$broken"
+    rc=0
+    resource_register_body container "$ID" "$SCENARIO" product 2>/dev/null || rc=$?
+    [[ $rc == 2 && -z $RESOURCE_LOCK_FD ]] || { printf 'path=%s expected=2 actual=%s\n' "$broken" "$rc" >&2; exit 1; }
+done

@@ -114,6 +114,13 @@ file=$WORK/mapping-snapshot-$CONTROL_SEQ.witness
 if witness_chain_counts "$file" >/dev/null 2>&1; then exit 1; fi
 printf '0 0 RETURN tcp -- * * 0.0.0.0/0 0.0.0.0/0 tcp dpt:19419\n0 0 RETURN udp -- * * 0.0.0.0/0 0.0.0.0/0 udp dpt:53\n0 0 RETURN tcp -- * * 0.0.0.0/0 0.0.0.0/0 tcp dpt:53\n' > "$WORK/network.witness"
 [[ $(witness_chain_counts "$WORK/network.witness") == $'0\n0\n0' ]]
+# Ubuntu 24.04 的协议列为数字，仍须与规则末尾的协议名一致。
+sed 's/RETURN tcp /RETURN 6 /;s/RETURN udp /RETURN 17 /' "$WORK/network.witness" > "$WORK/numeric.witness"
+[[ $(witness_chain_counts "$WORK/numeric.witness") == $'0\n0\n0' ]]
+sed 's/RETURN 17 /RETURN 6 /' "$WORK/numeric.witness" > "$WORK/mismatch.witness"
+if witness_chain_counts "$WORK/mismatch.witness" >/dev/null; then exit 1; fi
+sed 's/RETURN tcp /RETURN 6 /;s/RETURN udp /RETURN 17 /' "$file" > "$WORK/numeric-mapping.witness"
+[[ $(mapping_witness "$WORK/numeric-mapping.witness") == $'0\n0\n0\n0' ]]
 if mapping_witness "$WORK/network.witness" >/dev/null 2>&1; then exit 1; fi
 if mapping_witness_growth $'0\n0\n0\n0' $'1\n0\n0\n0' host-input; then exit 1; fi
 if mapping_witness_growth $'0\n0\n0\n0' $'1\n1\n0\n0' cross-network; then exit 1; fi

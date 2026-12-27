@@ -137,7 +137,7 @@ isolation_produces_and_consumes_five_bound_cases() (
             output='connection timed out'; status=124
             mapping_probe_record "$4/probe/command.tsv" g1 net-one "$3" "$count" "$status" "$output" exec "$1" timeout 4 busybox nslookup mtest-g1.invalid "$dest"
         else
-            output='connection timed out'; status=28
+            output='curl: (28) Connection timeout after 2001 ms'; status=28
             mapping_probe_record "$4/probe/command.tsv" g1 net-one "$3" "$count" "$status" "$output" exec "$1" curl --noproxy '*' --connect-timeout 2 --max-time 3 "http://$dest:$port/"
         fi
         printf '%s\n' "$output"

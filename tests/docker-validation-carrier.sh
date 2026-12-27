@@ -69,7 +69,13 @@ carrier_archive_image_id() {
 carrier_state_root() { printf '/var/lib/gitdaemon-validation\n'; }
 carrier_runtime_root() { printf '/run/gitdaemon-validation\n'; }
 carrier_holder_namespace() { stat -Lc '%d %i' "/proc/$1/ns/net"; stat -Lc '%d %i' "/proc/$1/ns/mnt"; }
-carrier_start_holder() { unshare --net --mount --propagation private sleep infinity >/dev/null 2>&1 & printf '%s\n' "$!"; }
+# 由完成隔离的子进程报告自身 PID，避免在 unshare 切换途中读取宿主命名空间。
+carrier_start_holder() {
+    local holder
+    holder=$(unshare --net --mount --propagation private sh -c 'echo "$$"; exec sleep infinity >/dev/null' 2>/dev/null &)
+    [[ $holder =~ ^[1-9][0-9]*$ ]] || return 1
+    printf '%s\n' "$holder"
+}
 carrier_start_dockerd() { local holder=$1; shift; nsenter --target "$holder" --net --mount -- "$@" >/dev/null 2>&1 & printf '%s\n' "$!"; }
 # 为私有 dockerd 准备映射夹具使用的宿主发布地址，地址只存在于 carrier 的网络命名空间。
 carrier_prepare_holder_network() {

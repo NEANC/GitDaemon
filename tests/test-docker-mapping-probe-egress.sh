@@ -23,6 +23,10 @@ probe_case() (
                 printf 'curl: (28) Timeout was reached\n' >&2
                 return 28
                 ;;
+            curl-ms)
+                printf 'curl: (28) Connection timeout after 2001 ms\n' >&2
+                return 28
+                ;;
             reached)
                 if [[ $key == dns-udp ]]; then
                     printf 'Name: reachable.invalid\nAddress: 172.30.244.53\n'
@@ -66,6 +70,7 @@ for key in dns-udp cross-network host-published host-input; do
 done
 for key in cross-network host-published host-input; do
     probe_case "$key" curl-timeout 0 || { printf 'FAIL %s curl-timeout\n' "$key"; failed=1; }
+    probe_case "$key" curl-ms 0 || { printf 'FAIL %s curl-ms\n' "$key"; failed=1; }
 done
 probe_case dns-udp udp-timeout 0 || { printf 'FAIL dns-udp udp-timeout\n'; failed=1; }
 exit "$failed"

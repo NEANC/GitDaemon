@@ -759,7 +759,12 @@ case_socket_permissions_reject_world_access() {
 
 # holder 必须显式使用 private mount propagation。
 case_mount_propagation_private() {
-    [[ $(carrier_holder_argv) == 'unshare --net --mount --propagation private' ]]
+    local holder rc=0
+    [[ $(carrier_holder_argv) == 'unshare --net --mount --propagation private' ]] || return 1
+    # unshare 未完成时不得把尚在宿主命名空间的后台进程当作就绪的载体。
+    unshare() { return 1; }
+    holder=$(carrier_start_holder) || rc=$?
+    [[ $rc != 0 && -z $holder ]]
 }
 
 # 宿主盘点参数必须封闭且不暴露写命令路径。
