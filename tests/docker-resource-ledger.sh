@@ -88,14 +88,6 @@ resource_volume_digest() {
     printf '%s' "$raw" | sha256sum | cut -d' ' -f1
 }
 
-# 创建时完整 inspect 的 SHA-256，作为登记证据保存；不作为容器删除条件。
-resource_inspect_hash() {
-    local identity=$1 raw
-    raw=$(resource_docker inspect "$identity" 2>/dev/null) || return 2
-    [[ -n $raw ]] || return 2
-    printf '%s' "$raw" | sha256sum | cut -d' ' -f1
-}
-
 # 对象是否仍存在；不存在返回 1，查询错误返回 2。
 resource_exists() {
     local kind=$1 identity=$2 rc=0
@@ -198,7 +190,7 @@ resource_verify_object() {
 # 登记主体：校验身份与三标签，冻结创建 inspect 证据并串行追加账本。
 resource_register_body() {
     local kind=$1 identity=$2 scenario=$3 role=$4
-    local dir run labels run_label obj_scenario obj_role hash digest seq path
+    local dir run labels run_label obj_scenario obj_role snapshot hash digest seq path
     dir=$(resource_ledger_dir) || return 2
     run=$(resource_run)
     [[ -n $run ]] || return 2
@@ -209,7 +201,11 @@ resource_register_body() {
     [[ -n $scenario && -n $role ]] || return 2
     [[ $obj_scenario == "$scenario" ]] || return 2
     [[ $obj_role == "$role" ]] || return 2
-    if ! hash=$(resource_inspect_hash "$identity"); then return 2; fi
+    # 容器状态可能随时变化，账本摘要与存档必须取自同一次完整查询。
+    snapshot=$(resource_docker inspect "$identity" 2>/dev/null) || return 2
+    [[ -n $snapshot ]] || return 2
+    hash=$(printf '%s' "$snapshot" | sha256sum) || return 2
+    hash=${hash%% *}
     if [[ $kind == volume ]]; then
         if ! digest=$(resource_volume_digest "$identity"); then return 2; fi
     else
@@ -219,7 +215,7 @@ resource_register_body() {
     resource_lock "$dir" || return 2
     seq=$(resource_next_seq "$dir")
     path=$dir/objects/$seq-$kind.json
-    if ! resource_docker inspect "$identity" > "$path" 2>/dev/null; then
+    if ! printf '%s\n' "$snapshot" > "$path"; then
         resource_unlock
         return 2
     fi
@@ -435,7 +431,7 @@ resource_recovery_embed() {
     printf 'declare -A RESOURCE_LEDGER_ACTIVE=()\ndeclare -A RESOURCE_LEDGER_REMOVED=()\nRESOURCE_LEDGER_ORDER=()\n'
     declare -f resource_ledger_dir resource_run resource_docker resource_kind_valid \
         resource_label_selector resource_inspect_identity resource_inspect_labels \
-        resource_volume_digest resource_inspect_hash resource_exists resource_enumerate \
+        resource_volume_digest resource_exists resource_enumerate \
         resource_lock resource_unlock resource_next_seq resource_ledger_append \
         resource_ledger_load resource_verify_object resource_crosscheck \
         resource_delete resource_record_removed resource_remove resource_cleanup

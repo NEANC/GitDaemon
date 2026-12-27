@@ -20,8 +20,12 @@ resource_docker() {
             *) return 2 ;;
         esac
     else
-        printf '[{"Id":"%s","Name":"/gm-%s-%s-product","Config":{"Labels":{"gitdaemon.run":"%s","gitdaemon.scenario":"%s","gitdaemon.role":"product"}}}]\n' \
-            "$ID" "$RESOURCE_RUN" "$GENERATION" "$RESOURCE_RUN" "$SCENARIO"
+        # 同一个容器在相邻两次完整查询之间可以改变状态，登记摘要仍须匹配存档。
+        local status=created
+        if [[ -e $WORK/inspected ]]; then status=running; fi
+        : > "$WORK/inspected"
+        printf '[{"Id":"%s","Name":"/gm-%s-%s-product","State":{"Status":"%s"},"Config":{"Labels":{"gitdaemon.run":"%s","gitdaemon.scenario":"%s","gitdaemon.role":"product"}}}]\n' \
+            "$ID" "$RESOURCE_RUN" "$GENERATION" "$status" "$RESOURCE_RUN" "$SCENARIO"
     fi
 }
 
