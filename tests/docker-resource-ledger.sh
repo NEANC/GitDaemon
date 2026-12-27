@@ -215,11 +215,11 @@ resource_register_body() {
     resource_lock "$dir" || return 2
     seq=$(resource_next_seq "$dir")
     path=$dir/objects/$seq-$kind.json
-    if ! printf '%s\n' "$snapshot" > "$path"; then
+    if ! printf '%s\n' "$snapshot" > "$path" ||
+        ! resource_ledger_append "$dir" "$seq" register "$kind" "$identity" "$run_label" "$obj_scenario" "$obj_role" "$hash" "$digest" "$path"; then
         resource_unlock
         return 2
     fi
-    resource_ledger_append "$dir" "$seq" register "$kind" "$identity" "$run_label" "$obj_scenario" "$obj_role" "$hash" "$digest" "$path"
     resource_unlock
     return 0
 }

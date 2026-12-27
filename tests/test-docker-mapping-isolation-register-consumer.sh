@@ -57,3 +57,12 @@ rm -rf "$RESOURCE_LEDGER_DIR"
 register_generation g1
 sed -i "1s/$(awk -F '\t' 'NR == 1 {print $8}' "$RESOURCE_LEDGER_DIR/ledger.tsv")/$(printf '%064d' 9)/" "$RESOURCE_LEDGER_DIR/ledger.tsv"
 expect_status 1 g1
+
+# 存档写入或账本追加失败时不得报登记成功，也不能持有锁。
+for broken in objects/1-container.json ledger.tsv; do
+    RESOURCE_LEDGER_DIR=$WORK/failure-${broken%%/*}
+    mkdir -p "$RESOURCE_LEDGER_DIR/$broken"
+    rc=0
+    resource_register_body container "$ID" "$SCENARIO" product 2>/dev/null || rc=$?
+    [[ $rc == 2 && -z $RESOURCE_LOCK_FD ]] || { printf 'path=%s expected=2 actual=%s\n' "$broken" "$rc" >&2; exit 1; }
+done
