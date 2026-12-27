@@ -34,6 +34,7 @@ COPY --from=builder --chown=10001:10001 /work/docker-entrypoint.sh /usr/local/bi
 
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ENV RUN_ROOT=/var/lib/git-daemon
+ENV HOME=/var/lib/git-daemon/home
 ENV INSTALL_ROOT=/usr/local/lib/git-mirror
 STOPSIGNAL SIGTERM
 USER 10001:10001

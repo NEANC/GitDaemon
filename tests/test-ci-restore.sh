@@ -52,6 +52,8 @@ check_service() {
         return 1
     fi
     docker exec "$service" bash -ec '
+        # exec 不继承入口进程导出的变量，运维命令需要卷内独立的用户目录。
+        [[ $HOME == "$RUN_ROOT/home" && -d $HOME && -w $HOME ]] || { echo "运维入口的 HOME 未指向卷内用户目录" >&2; exit 1; }
         url=git://127.0.0.1:9418/fixture/restore.git
         [[ $(git ls-remote "$url" HEAD | cut -f1) == "$1" ]]
         [[ $(stat -c "%u:%g" "$RUN_ROOT/config/installation.conf") == 10001:10001 ]]
