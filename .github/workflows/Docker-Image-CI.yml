@@ -20,7 +20,7 @@ jobs:
     if: >-
       github.repository == 'NEANC/GitDaemon' && github.actor == 'NEANC' &&
       github.ref == 'refs/heads/codex/full-pr2' &&
-      inputs.candidate == '7af2e2c1185384e0476a7e6a216406f989b17193'
+      inputs.candidate == 'fc41231ca99969ce51239f39243b7b0be047ea30'
     runs-on: ${{ inputs.release_runner && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 180
     env:
@@ -38,7 +38,7 @@ jobs:
           git diff --exit-code b9f0dc949e48f02d3e533f2b823d5ba4ba30e4e5 3cb8be8816001f0f7622d8b7b1c6f19f225854bf -- . \
             ':!.github/workflows/*.yml' ':!Dockerfile' ':!docker/assemble-deps.sh' ':!README.md' \
             ':!ci/build.sh' ':!tests/test-ci-build.sh' ':!tests/test-docker.sh' ':!tests/docker-dns-tools.Dockerfile'
-          git diff --exit-code 3cb8be8816001f0f7622d8b7b1c6f19f225854bf "$CANDIDATE_SHA" -- . \
+          git diff --exit-code 3cb8be8816001f0f7622d8b7b1c6f19f225854bf 7af2e2c1185384e0476a7e6a216406f989b17193 -- . \
             ':!tests/docker-mapping-assertions.sh' \
             ':!tests/docker-mapping-fixture.sh' \
             ':!tests/docker-validation-carrier.sh' \
@@ -50,6 +50,10 @@ jobs:
             ':!tests/docker-network-fixture.sh' \
             ':!tests/test-docker-mapping-receipts.sh' \
             ':!tests/test-docker-validation-carrier.sh'
+          git diff --exit-code 7af2e2c1185384e0476a7e6a216406f989b17193 "$CANDIDATE_SHA" -- . \
+            ':!tests/docker-resource-ledger.sh' ':!tests/test-docker-mapping-isolation-register-consumer.sh'
+          bash tests/test-docker-mapping-isolation-register-consumer.sh
+          bash tests/test-docker-mapping-isolation-ledger.sh
           bash tests/test-docker-mapping-receipts.sh
           bash tests/test-docker-compose-required.sh
           bash tests/test-docker-host-git.sh
@@ -79,11 +83,11 @@ jobs:
           repo, sha = os.environ["GITHUB_REPOSITORY"], os.environ["CANDIDATE_SHA"]
           work = Path(os.environ["RUNNER_TEMP"]) / "verified"
           read = api_reader(repo)
-          job, _, latest, pr = authorize(read, repo, 52005027052, 1, sha)
+          job, _, latest, pr = authorize(read, repo, 52078170973, 1, sha)
           require(pr == 2 and not latest, "只允许验证指定的拉取请求")
-          run = read("/actions/runs/52005027052")
+          run = read("/actions/runs/52078170973")
           with (work / "archives.sha256").open("w") as checks:
-              for role, name, ident in (("candidate", "product", 17934551473), ("tools", "tools", 17934540812)):
+              for role, name, ident in (("candidate", "product", 17963735437), ("tools", "tools", 17962693550)):
                   item = get_image(read, run, job, role)
                   require(item["id"] == ident, "产物身份改变")
                   raw = download(repo, item, role)
