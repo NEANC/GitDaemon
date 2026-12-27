@@ -22,7 +22,7 @@ jobs:
       github.ref == 'refs/heads/codex/full-pr2' &&
       inputs.candidate == '7af2e2c1185384e0476a7e6a216406f989b17193'
     runs-on: ${{ inputs.release_runner && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 138
+    timeout-minutes: 180
     env:
       CANDIDATE_SHA: ${{ inputs.candidate }}
     steps:
@@ -105,7 +105,7 @@ jobs:
         run: |
           iptables --version
           bash ci/verify.sh
-      - name: 失败时保留本轮 DNS 见证计数
+      - name: 失败时保存见证计数并只读复核映射签收条件
         if: failure()
         run: |
           set -euo pipefail
@@ -119,6 +119,27 @@ jobs:
               sudo cat "$path" > "$logs/snapshot-$n.witness"
             fi
           done
+          [[ -s "$logs/mapping-negative-matrix.tsv" ]] || exit 0
+          sudo -u gmtest bash -s -- "$run" > "$logs/final-check.log" <<'CHECK'
+          set -eo pipefail
+          cd "/var/lib/gd-src-$1"
+          source tests/docker-network-fixture.sh
+          source tests/docker-mapping-fixture.sh
+          source tests/docker-mapping-assertions.sh
+          MAPPING_PROFILE=/var/lib/gitdaemon-input-$1/profile.tsv
+          MAPPING_INPUT_ROOT=/var/lib/gitdaemon-validation/$1/evidence
+          IT_CONTROL_DIR=$MAPPING_INPUT_ROOT/control
+          integration_business_accept "$IT_CONTROL_DIR/mapping-business-summary.tsv"
+          echo 'business PASS'
+          manifest=$(awk '$1=="manifest_sha256" {print $2}' "$IT_CONTROL_DIR/mapping-run-input.tsv")
+          input=$(awk '$1=="input_sha256" {print $2}' "$IT_CONTROL_DIR/mapping-run-input.tsv")
+          # 只记录复核函数、行号与用例名，避免打印原始命令和请求数据。
+          exec 3>&1
+          set -T
+          trap 'if [[ $BASH_COMMAND == return\ * && $BASH_COMMAND != "return 0" ]]; then printf "%s %s:%s\n" "${case_id:-matrix}" "${FUNCNAME[0]}" "$LINENO" >&3; fi' DEBUG
+          mapping_negative_matrix_accept "$IT_CONTROL_DIR/mapping-negative-matrix.tsv" "$1" "$manifest" "$input" || exit $?
+          echo 'matrix PASS'
+          CHECK
       - uses: actions/upload-artifact@v4
         if: always()
         with:
