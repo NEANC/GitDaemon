@@ -22,15 +22,22 @@ printf 'PASS 无写权限的构建事件与产物绑定\n'
 publisher=.github/workflows/Docker-PR-Publish.yml
 grep -Fq 'workflow_run:' "$publisher"
 grep -Fq 'workflows: [Docker Image CI]' "$publisher"
+# 只在成功且已授权的标签推送或手动构建后分配全量验收机。
+verify=$(sed -n '/^  verify:$/,/^    runs-on:/p' "$publisher")
+grep -Fq "github.event.workflow_run.conclusion == 'success' &&" <<< "$verify"
+grep -Fq "vars.GITDAEMON_ISOLATED_FULL == 'enabled' &&" <<< "$verify"
+grep -Fq "(github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')" <<< "$verify"
+if grep -Eq 'exit 77|pull-requests:' "$publisher"; then exit 1; fi
+printf 'PASS 普通 PR 和未授权构建跳过全量验收\n'
 for suite in docker-mapping-assertions docker-mapping-tls-ca docker-mapping-final-contracts docker-compose-required; do
     grep -Fq "bash tests/test-$suite.sh" "$publisher"
 done
 grep -Fq 'needs: verify' "$publisher"
-grep -Fq 'vars.GITDAEMON_ISOLATED_FULL' "$publisher"
+grep -Fq "needs.verify.result == 'success' && needs.verify.outputs.key != ''" "$publisher"
 [[ $(grep -c 'packages: write' "$publisher") == 1 ]]
 if sed '/^  publish:/,$d' "$publisher" | grep -q 'packages: write'; then exit 1; fi
 if sed -n '/^  publish:/,$p' "$publisher" | grep -Eq 'docker (build|run|load)|bash ci/verify|head_repository|ref:.*head_sha'; then exit 1; fi
-grep -Fq 'needs.verify.outputs.key' "$publisher"
+grep -Fq 'VERIFIED_KEY: ${{ needs.verify.outputs.key }}' "$publisher"
 grep -Fq 'python3 -B ci/gate.py publish' "$publisher"
 bash -n ci/verify.sh
 rc=0
