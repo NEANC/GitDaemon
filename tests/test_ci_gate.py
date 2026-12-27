@@ -56,6 +56,27 @@ class GateTests(unittest.TestCase):
                 gate.execute("publish", self.root)
             push.assert_not_called()
 
+    def test_pr_stops_before_download(self):
+        """即使工作流误触发，PR 也不能下载全量验收产物或写入注册表。"""
+        with patch.object(gate, "authorize", return_value=({}, "pr-3-abcdef0", False, 3)), \
+                patch.object(gate, "push") as push:
+            for mode in ("prepare", "publish"):
+                with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "PR 产物仅用于快速验证"):
+                    gate.execute(mode, self.root)
+            gate.download.assert_not_called()
+            push.assert_not_called()
+
+    def test_manual_keeps_short_tag(self):
+        """手动构建通过全量验收后仅发布短哈希标签。"""
+        with patch.object(gate, "authorize", return_value=({}, SHA[:7], False, None)), \
+                patch.object(gate, "push") as push:
+            gate.execute("prepare", self.root)
+            key = (self.root / "output").read_text().strip().split("=")[1]
+            with patch.dict(os.environ, VERIFIED_KEY=key):
+                gate.execute("publish", self.root)
+            push.assert_called_once()
+            self.assertEqual(push.call_args.args[:4], (REPO, SHA[:7], False, SHA))
+
 
 if __name__ == "__main__":
     unittest.main()

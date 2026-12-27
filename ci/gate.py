@@ -24,13 +24,14 @@ def execute(mode, work):
     run_id, attempt, sha = run["id"], run["run_attempt"], run["head_sha"]
     read = api_reader(repo)
     job, tag, latest, pr = authorize(read, repo, run_id, attempt, sha)
+    require(pr is None, "PR 产物仅用于快速验证")
     check_tree(read(f"/git/trees/{trusted}?recursive=1"), read(f"/git/trees/{sha}?recursive=1"))
     report(f"来源 `{repo}` · `{run.get('event')}` · `{sha}` · `{sha[:7]}` · "
            f"构建 {run_id} / {attempt} · 校验器 `{trusted}` · 目标 `{tag}` · linux/amd64")
     for role in (("candidate", "tools") if mode == "prepare" else ("candidate",)):
         item = get_image(read, run, job, role)
         raw = download(repo, item, role)
-        manifest, config, files = validate(raw, sha, pr)
+        manifest, config, files = validate(raw, sha)
         identity = [repo, trusted, run_id, attempt, sha, tag, latest, item["id"], item["digest"],
                     digest(raw), manifest, config]
         key = digest(json.dumps(identity).encode())[7:]
