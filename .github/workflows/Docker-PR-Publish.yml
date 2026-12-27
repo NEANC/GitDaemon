@@ -10,7 +10,7 @@ permissions: {}
 jobs:
   verify:
     if: github.event.workflow_run.conclusion == 'success'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 340
     permissions:
       actions: read
@@ -66,7 +66,7 @@ jobs:
   publish:
     needs: verify
     if: needs.verify.result == 'success' && needs.verify.outputs.key != ''
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     concurrency:
       group: git-daemon-ghcr
