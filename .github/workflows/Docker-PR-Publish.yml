@@ -9,13 +9,16 @@ permissions: {}
 
 jobs:
   verify:
-    if: github.event.workflow_run.conclusion == 'success'
+    # 普通 PR 只运行 Docker Image CI，未授权时直接跳过全量验收。
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      vars.GITDAEMON_ISOLATED_FULL == 'enabled' &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 340
     permissions:
       actions: read
       contents: read
-      pull-requests: read
     outputs:
       key: ${{ steps.source.outputs.key }}
     steps:
@@ -23,14 +26,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: 检查隔离全量验收授权
-        env:
-          ENABLED: ${{ vars.GITDAEMON_ISOLATED_FULL }}
-        run: |
-          if [[ "$ENABLED" != enabled ]]; then
-            echo '未启用托管隔离验收，本次不发布。' >> "$GITHUB_STEP_SUMMARY"
-            exit 77
-          fi
       - name: 用受信任版本测试独立验收判定
         run: |
           set -euo pipefail
@@ -74,7 +69,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      pull-requests: read
       packages: write
     steps:
       - uses: actions/checkout@v7
